@@ -100,6 +100,7 @@ if [[ -f "$HOME/.config/dev-toolbox/comfyui-enabled" || -f "$HOME/.local/opt/com
   systemctl --user daemon-reload || warn "Could not reload user systemd after ComfyUI cleanup."
 fi
 rm -f -- "$HOME/.local/lib/dev-toolbox/comfyui.py"
+rm -rf -- "${XDG_CACHE_HOME:-$HOME/.cache}/dev-toolbox/comfyui"
 
 log "Removing toolbox '$BOX'"
 if command -v toolbox >/dev/null 2>&1; then
@@ -203,6 +204,7 @@ if (( COMFYUI_MANAGED )); then
   check_absent_path "$HOME/.config/systemd/user/default.target.wants/comfyui.service"
 fi
 check_absent_path "$HOME/.local/lib/dev-toolbox/comfyui.py"
+check_absent_path "${XDG_CACHE_HOME:-$HOME/.cache}/dev-toolbox/comfyui"
 check_absent_path "$HOME/.zshrc"
 check_absent_path "$HOME/.oh-my-zsh"
 check_absent_path "$HOME/.sdkman"

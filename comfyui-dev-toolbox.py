@@ -3,6 +3,7 @@
 import argparse
 import ctypes
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import urllib.error
@@ -34,6 +36,13 @@ assert torch.version.cuda and torch.version.cuda.startswith("13."), torch.versio
 assert torch.cuda.is_available(), "CUDA unavailable on the host"
 x = torch.ones((8, 8), device="cuda")
 assert (x @ x)[0, 0].item() == 8
+# Driver initialization builds Triton's C extension; this needs a host compiler.
+from triton.runtime import driver
+driver.active.get_current_device()
+# This outer-product shape exercises the Triton path used by FLUX text encoding.
+a = torch.ones((2, 32, 1), device="cuda")
+b = torch.ones((2, 1, 64), device="cuda")
+assert torch.bmm(a, b).sum().item() == 4096
 print(torch.__version__, torch.version.cuda, torch.cuda.get_device_name(0))
 """
 
@@ -49,6 +58,62 @@ def uv(*args, **kwargs):
     env = {k: v for k, v in os.environ.items()
            if not k.startswith(('UV_', 'PIP_', 'PYTHON')) and k != 'VIRTUAL_ENV'}
     return run(UV, '--no-config', *args, env=env, **kwargs)
+
+
+def install_compiler(release):
+    """Use the official self-contained Zig bundle, including libc headers."""
+    with urllib.request.urlopen('https://ziglang.org/download/index.json', timeout=30) as response:
+        index = json.load(response)
+    versions = [v for v in index if re.fullmatch(r'\d+\.\d+\.\d+', v)]
+    version = max(versions, key=lambda v: tuple(map(int, v.split('.'))))
+    asset = index[version][f'{platform.machine()}-linux']
+    url, checksum = asset['tarball'], asset['shasum']
+    if not url.startswith('https://ziglang.org/') or not re.fullmatch(r'[0-9a-f]{64}', checksum):
+        raise RuntimeError('Invalid Zig release metadata.')
+    compiler = release / '.compiler'
+    compiler.mkdir()
+    archive = compiler / 'zig.tar.xz'
+    print('Installing host JIT compiler: Zig', version, flush=True)
+    digest = hashlib.sha256()
+    with urllib.request.urlopen(url, timeout=60) as response, archive.open('wb') as output:
+        while chunk := response.read(1024 * 1024):
+            digest.update(chunk)
+            output.write(chunk)
+    if digest.hexdigest() != checksum:
+        raise RuntimeError('Zig archive checksum mismatch.')
+    with tarfile.open(archive, 'r:xz') as bundle:
+        bundle.extractall(compiler, filter='data')
+    archive.unlink()
+    binaries = list(compiler.glob('*/zig'))
+    if len(binaries) != 1:
+        raise RuntimeError('Zig archive did not contain exactly one compiler.')
+    zig = binaries[0]
+    run(zig, 'version')
+    # Triton expects CC/CXX to name a single executable, not "zig cc".
+    for name, mode in (('cc', 'cc'), ('c++', 'c++')):
+        wrapper = compiler / name
+        wrapper.write_text(f'#!/usr/bin/env bash\nset -e\nexec "$(dirname "$(readlink -f "$0")")/{zig.parent.name}/zig" {mode} "$@"\n')
+        wrapper.chmod(0o755)
+    return {'version': version, 'url': url, 'sha256': checksum}
+
+
+def runtime_env(release):
+    env = os.environ.copy()
+    cache = Path(env.get('XDG_CACHE_HOME') or HOME / '.cache') / 'dev-toolbox/comfyui'
+    env.update(CC=str(release / '.compiler/cc'), CXX=str(release / '.compiler/c++'),
+               ZIG_GLOBAL_CACHE_DIR=str(cache / 'zig'), TRITON_CACHE_DIR=str(cache / 'triton'))
+    return env
+
+
+def run_gpu_test(release):
+    if not os.access(release / '.compiler/cc', os.X_OK):
+        raise RuntimeError('ComfyUI host JIT compiler is missing; rerun setup to install it.')
+    # A fresh Triton cache ensures previous successful compilation cannot hide
+    # missing compiler/header/linker dependencies on a later verification run.
+    with tempfile.TemporaryDirectory(prefix='dev-toolbox-comfy-jit-') as name:
+        env = runtime_env(release)
+        env['TRITON_CACHE_DIR'] = name
+        run(python_for(release), '-c', GPU_TEST, env=env)
 
 
 def host_preflight():
@@ -104,7 +169,7 @@ def probe_server(release):
         with (temp / 'server.log').open('w+') as log:
             process = subprocess.Popen(server_command(release, temp, port) + ['--disable-all-custom-nodes'],
                                        cwd=release, stdout=log, stderr=subprocess.STDOUT,
-                                       start_new_session=True)
+                                       env=runtime_env(release), start_new_session=True)
             try:
                 deadline = time.monotonic() + 60
                 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -212,7 +277,8 @@ def setup():
         run('git', 'clone', '--depth', '1', '--branch', tag, REPO, candidate)
         # Only these generated files belong alongside the upstream checkout.
         with (candidate / '.git/info/exclude').open('a') as exclude:
-            exclude.write('\n.venv/\ninstall.json\nrequirements.lock\ntorch-constraints.txt\n')
+            exclude.write('\n.venv/\n.compiler/\ninstall.json\nrequirements.lock\ntorch-constraints.txt\n')
+        compiler = install_compiler(candidate)
         uv('venv', '--python', interpreter, '--no-python-downloads', candidate / '.venv')
         python = python_for(candidate)
         uv('pip', 'install', '--python', python, '--index-url', CUDA_INDEX,
@@ -223,13 +289,13 @@ def setup():
            '--extra-index-url', CUDA_INDEX, '--index-strategy', 'unsafe-best-match',
            '-r', candidate / 'requirements.txt', '-c', constraints)
         uv('pip', 'check', '--python', python)
-        run(python, '-c', GPU_TEST)
+        run_gpu_test(candidate)
         probe_server(candidate)
         (candidate / 'requirements.lock').write_text(uv('pip', 'freeze', '--python', python, capture=True) + '\n')
         (candidate / 'install.json').write_text(json.dumps({
             'release': tag, 'commit': run('git', '-C', candidate, 'rev-parse', 'HEAD', capture=True),
             'python': interpreter, 'torch_index': CUDA_INDEX,
-            'uv': uv('--version', capture=True),
+            'uv': uv('--version', capture=True), 'compiler': compiler,
         }, indent=2) + '\n')
     except BaseException:
         shutil.rmtree(candidate)
@@ -289,10 +355,10 @@ def main():
     if args.action == 'run':
         os.chdir(release)
         command = server_command(release, DATA, 8188) + extra
-        os.execv(command[0], command)
+        os.execve(command[0], command, runtime_env(release))
     elif args.action == 'gpu':
         host_preflight()
-        run(python_for(release), '-c', GPU_TEST)
+        run_gpu_test(release)
     elif args.action == 'dependencies':
         uv('pip', 'check', '--offline', '--python', python_for(release))
     elif args.action == 'startup':

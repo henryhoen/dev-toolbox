@@ -366,13 +366,14 @@ WITH_COMFYUI=1 ./setup-dev-toolbox.sh
 
 Setup remembers this choice in `~/.config/dev-toolbox/comfyui-enabled`. Subsequent ordinary setup runs update/repair ComfyUI too. The default installation does not include it. `WITH_COMFYUI=0` does not undo a remembered installation; full cleanup removes the marker and application.
 
-This NVIDIA-only integration checks `nvidia-smi` and the host CUDA driver library, requires driver series 580 or newer for CUDA 13, and supports x86_64/aarch64 where the upstream wheels are available. It uses uv-managed Python 3.13, which upstream recommends for compatibility, plus stable CUDA 13.0 PyTorch wheels. It does not layer host packages or install a system CUDA Toolkit. See the [ComfyUI installation reference](https://github.com/Comfy-Org/ComfyUI/blob/master/docs/installation.md) and [NVIDIA CUDA compatibility table](https://docs.nvidia.com/deploy/cuda-compatibility/latest/minor-version-compatibility.html).
+This NVIDIA-only integration checks `nvidia-smi` and the host CUDA driver library, requires driver series 580 or newer for CUDA 13, and supports x86_64/aarch64 where the upstream wheels are available. It uses uv-managed Python 3.13, which upstream recommends for compatibility, plus stable CUDA 13.0 PyTorch wheels. It does not layer host packages or install a system CUDA Toolkit. Each release includes a self-contained [official Zig compiler bundle](https://ziglang.org/learn/getting-started/), verified against the upstream SHA-256 checksum, for Triton/PyTorch runtime C/C++ compilation. The launcher and service set `CC`/`CXX` only for ComfyUI; no system compiler or global shell changes are needed. See the [ComfyUI installation reference](https://github.com/Comfy-Org/ComfyUI/blob/master/docs/installation.md) and [NVIDIA CUDA compatibility table](https://docs.nvidia.com/deploy/cuda-compatibility/latest/minor-version-compatibility.html).
 
 | State | Location |
 |---|---|
 | Current application and host virtual environment | `~/.local/opt/comfyui/current` |
 | Validated releases, previous release for recovery | `~/.local/opt/comfyui/release-*`, `~/.local/opt/comfyui/previous` |
-| Release commit, exact Python path, backend, package versions | `current/install.json`, `current/requirements.lock` |
+| Private host C/C++ compiler | `current/.compiler/` |
+| Release commit, exact Python path, backend/compiler, package versions | `current/install.json`, `current/requirements.lock` |
 | Launcher | `~/.local/bin/comfyui` |
 | Installed lifecycle/probe helper | `~/.local/lib/dev-toolbox/comfyui.py` |
 | User systemd unit | `~/.config/systemd/user/comfyui.service` |
@@ -394,9 +395,9 @@ The first installation leaves the service stopped and disabled. To start it auto
 
 Each setup resolves the latest official stable ComfyUI release and refreshes its application dependencies, records their exact installed versions, and tests a new environment before switching `current`. It preserves the exact Python interpreter selected at bootstrap, even across patch releases. A failed candidate leaves the current release and running service alone; a failed service restart restores the previous current release. Two clean releases are retained; modified checkouts are never silently overwritten or pruned. Keep custom nodes outside the application checkout. Custom-node dependencies are user-managed and may need reinstalling into a new release environment.
 
-Verification runs host-side dependency checks, a real CUDA tensor operation, and an isolated HTTP startup probe on a temporary port, with empty temporary data and custom nodes disabled. These checks do not download models, run generation workflows, or stop an existing server. GPU and startup checks have 60/90-second outer timeouts respectively. Run `./verify-dev-toolbox.sh` from the host to include these checks.
+Verification runs host-side dependency checks, real CUDA tensor operations plus fresh-cache Triton driver/kernel compilation, and an isolated HTTP startup probe on a temporary port, with empty temporary data and custom nodes disabled. These checks do not download models, run generation workflows, or stop an existing server. GPU/JIT and startup checks have 120/90-second outer timeouts respectively. The GPU check exercises the batched outer-product operation used by FLUX text encoding, catching missing host compilers before a workflow fails. Run `./verify-dev-toolbox.sh` from the host to include these checks.
 
-Cleanup stops/disables the managed service before removing ComfyUI and shared uv Python state. It removes the application, service, launcher, helper, and enablement marker, while **preserving all of `~/ai/comfyui`**, including manually downloaded models and generated work. A clean reinstall with `WITH_COMFYUI=1` reconnects to that data.
+Cleanup stops/disables the managed service before removing ComfyUI and shared uv Python state. It removes the application (including its compiler), service, launcher, helper, enablement marker, and private compiler/Triton caches under `~/.cache/dev-toolbox/comfyui` (honoring `XDG_CACHE_HOME`), while **preserving all of `~/ai/comfyui`**, including manually downloaded models and generated work. A clean reinstall with `WITH_COMFYUI=1` reconnects to that data.
 
 Offline regression tests (no models, package downloads, or GPU required):
 

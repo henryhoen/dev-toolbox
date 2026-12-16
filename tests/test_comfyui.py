@@ -1,11 +1,14 @@
 """Offline regression tests for optional ComfyUI lifecycle and HTTP probing."""
 import importlib.util
 import fcntl
+import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -38,13 +41,23 @@ class LifecycleTests(unittest.TestCase):
         self.active = False
         self.missing_python = False
         for name, value in [('host_preflight', lambda: None), ('latest_tag', lambda: self.tag),
-                            ('probe_server', lambda _: None), ('run', self.fake_run), ('uv', self.fake_uv)]:
+                            ('probe_server', lambda _: None), ('run', self.fake_run), ('uv', self.fake_uv),
+                            ('install_compiler', self.fake_compiler)]:
             mock = patch.object(comfy, name, value)
             mock.start()
             self.addCleanup(mock.stop)
         active = patch.object(comfy.subprocess, 'run', lambda *_args, **_kw: type('Result', (), {'returncode': 0 if self.active else 3})())
         active.start()
         self.addCleanup(active.stop)
+
+    def fake_compiler(self, release):
+        compiler = release / '.compiler'
+        compiler.mkdir()
+        for name in ('cc', 'c++'):
+            wrapper = compiler / name
+            wrapper.touch()
+            wrapper.chmod(0o755)
+        return {'version': 'test-zig', 'url': 'https://ziglang.org/test', 'sha256': 'a' * 64}
 
     def fake_run(self, *args, **kwargs):
         args = tuple(str(a) for a in args)
@@ -183,16 +196,61 @@ class LifecycleTests(unittest.TestCase):
     def test_launcher_forwards_help_to_comfyui(self):
         comfy.setup()
         with patch.object(sys, 'argv', ['helper', 'run', '--help']), \
-                patch.object(comfy.os, 'chdir'), patch.object(comfy.os, 'execv') as execute:
+                patch.object(comfy.os, 'chdir'), patch.object(comfy.os, 'execve') as execute:
             comfy.main()
         self.assertIn('--help', execute.call_args.args[1])
         self.assertIn('--listen', execute.call_args.args[1])
+        self.assertEqual(execute.call_args.args[2]['CC'], str(comfy.current_release() / '.compiler/cc'))
 
     def test_only_two_clean_releases_retained(self):
         for version in range(3):
             self.tag = f'v1.{version}.0'
             comfy.setup()
         self.assertEqual(len(list(comfy.ROOT.glob('release-*'))), 2)
+
+
+class CompilerTests(unittest.TestCase):
+    def test_official_bundle_checksum_and_wrappers(self):
+        bundle = io.BytesIO()
+        with tarfile.open(fileobj=bundle, mode='w:xz') as archive:
+            contents = b'#!/bin/sh\necho compiler-fixture\n'
+            entry = tarfile.TarInfo('zig-linux/zig')
+            entry.size = len(contents)
+            entry.mode = 0o755
+            archive.addfile(entry, io.BytesIO(contents))
+        payload = bundle.getvalue()
+        digest = hashlib.sha256(payload).hexdigest()
+        index = {'0.17.1': {'x86_64-linux': {
+            'tarball': 'https://ziglang.org/download/0.17.1/zig.tar.xz', 'shasum': digest}}}
+        with tempfile.TemporaryDirectory() as name:
+            release = Path(name)
+            with patch.object(comfy.platform, 'machine', return_value='x86_64'), \
+                    patch.object(comfy.urllib.request, 'urlopen', side_effect=[
+                        io.BytesIO(json.dumps(index).encode()), io.BytesIO(payload)]), \
+                    patch.object(comfy, 'run'):
+                manifest = comfy.install_compiler(release)
+            self.assertEqual(manifest['sha256'], digest)
+            compiler = release / '.compiler/cc'
+            self.assertTrue(os.access(compiler, os.X_OK))
+            result = subprocess.run([str(compiler), '--version'], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('compiler-fixture', result.stdout)
+            self.assertEqual(comfy.runtime_env(release)['CC'], str(compiler))
+
+    def test_corrupt_bundle_is_rejected(self):
+        index = {'0.17.1': {'x86_64-linux': {
+            'tarball': 'https://ziglang.org/download/0.17.1/zig.tar.xz', 'shasum': '0' * 64}}}
+        with tempfile.TemporaryDirectory() as name, \
+                patch.object(comfy.platform, 'machine', return_value='x86_64'), \
+                patch.object(comfy.urllib.request, 'urlopen', side_effect=[
+                    io.BytesIO(json.dumps(index).encode()), io.BytesIO(b'incomplete')]):
+            with self.assertRaisesRegex(RuntimeError, 'checksum mismatch'):
+                comfy.install_compiler(Path(name))
+
+    def test_verifier_rejects_missing_compiler(self):
+        with tempfile.TemporaryDirectory() as name:
+            with self.assertRaisesRegex(RuntimeError, 'host JIT compiler is missing'):
+                comfy.run_gpu_test(Path(name))
 
 
 class IntegrationTests(unittest.TestCase):
@@ -222,6 +280,7 @@ class IntegrationTests(unittest.TestCase):
         self.script('toolbox', '[[ "$1" == rm ]]\n')
         self.script('flatpak', 'exit 1\n')
         self.touch('.local/bin/uv')
+        self.touch('cache/dev-toolbox/comfyui/zig/cache-artifact')
         self.touch('.local/opt/comfyui/.managed-by-dev-toolbox')
         self.touch('.local/opt/comfyui/current-data')
         self.touch('.config/dev-toolbox/comfyui-enabled')
@@ -236,7 +295,8 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('--user disable --now comfyui.service', (self.home / 'calls').read_text())
         for path in ('.local/opt/comfyui', '.local/bin/comfyui', '.local/lib/dev-toolbox/comfyui.py',
-                     '.config/systemd/user/comfyui.service', '.config/dev-toolbox/comfyui-enabled'):
+                     '.config/systemd/user/comfyui.service', '.config/dev-toolbox/comfyui-enabled',
+                     'cache/dev-toolbox/comfyui'):
             self.assertFalse((self.home / path).exists(), path)
         self.assertTrue(all(path.read_text() == 'keep' for path in precious))
         # Rerunning after removal is safe even if no user systemd instance exists.
