@@ -43,6 +43,7 @@ Responsibilities:
 - Install LuaLS manually from upstream.
 - Install AI coding CLIs.
 - Install the adjacent `verify-dev-toolbox.sh` into `~/.local/bin/verify-dev-toolbox`; there is no embedded verifier copy. Check that the source is readable before making system changes.
+- Converge optional host ComfyUI when `WITH_COMFYUI=1` or its persisted enablement marker exists.
 - Run verification at the end.
 
 The script should be safe to rerun and acts as install + update + repair/convergence.
@@ -61,6 +62,7 @@ Responsibilities:
 - Remove the VS Code Flatpak installed by this project.
 - Remove JetBrains Toolbox, its managed IDE/application tree, and JetBrains config/cache for the complete-clean-test workflow.
 - Remove `~/.zshrc` for the complete-clean-test workflow so setup must recreate it.
+- Stop/disable optional ComfyUI before removing shared Python state; remove its application/integration but preserve `~/ai/comfyui` user data.
 - Require explicit confirmation unless `--yes` is provided.
 - Be idempotent and verify cleanup at the end.
 
@@ -143,7 +145,7 @@ Managed by uv inside Toolbx:
 - Verify uv/uvx, the managed interpreter, and offline environment creation/imports/package inspection in a temporary directory.
 - Cleanup removes the binaries, installer receipt, and standard uv data/cache (honoring XDG), including Python/tool environments. Preserve user uv configuration and project `.venv` directories; those environments may need recreation. Custom uv storage outside the standard directories is left alone.
 
-This change provides general Python development support. ComfyUI, PyTorch, CUDA, models, and host AI services are separate work. Never reuse a project virtual environment between host and Toolbx.
+This provides general Python development support. Optional ComfyUI uses a separate host-created environment described below. Never reuse a project virtual environment between host and Toolbx.
 
 ### Rust
 
@@ -212,6 +214,19 @@ Do not install `postgresql-server` merely to obtain PostgreSQL client tools. Dat
 
 Codex and Copilot are currently installed through the nvm-managed default Node environment. The scripts provide wrappers under `~/.local/bin` so they remain usable when nvm is lazy-loaded by Oh My Zsh.
 
+## Optional host ComfyUI
+
+- `comfyui-dev-toolbox.py` owns ComfyUI-specific lifecycle and probes. Main setup invokes it after Toolbx has installed the shared uv binary; it runs on the host and rejects Toolbx execution.
+- `WITH_COMFYUI=1` opts in. `~/.config/dev-toolbox/comfyui-enabled` persists intent before network work so reruns repair failed installs too. Setup requires the adjacent helper when enabled; the standalone verifier uses the repository helper or its installed copy under `~/.local/lib/dev-toolbox/comfyui.py`.
+- Use official stable ComfyUI releases, uv-managed CPython 3.13, and CUDA 13.0 PyTorch from the official wheel index. NVIDIA driver >=580 and `libcuda.so.1` are host prerequisites; no layering, driver changes, or system CUDA Toolkit installation.
+- Preserve the exact CPython path after initial app bootstrap. Refresh ComfyUI/application packages on setup, record revision/backend/interpreter in `install.json` and installed package pins in `requirements.lock`.
+- Stage each release and its host venv in a permanent uniquely named directory under `~/.local/opt/comfyui`, validate before switching `current`, retain `previous`, and prune only older clean managed releases. Refuse source modifications and unmanaged file collisions. Do not rename virtual environments, which contain absolute paths.
+- Install `~/.local/bin/comfyui` and `~/.config/systemd/user/comfyui.service`. First install neither enables nor starts the service. Updates preserve enablement, and stop/restart only an already active service after candidate validation. Restore the old current link if activation fails.
+- `--base-directory ~/ai/comfyui` separates persistent models, images, user workflows/settings, and custom nodes from application releases. Use loopback port 8188, offline mode, no browser launch. Models are exclusively manual: never download any during installation, update, startup probes, or verification.
+- Host verification collects release/lock, launcher/unit, package consistency, CUDA tensor, and HTTP readiness results. Startup uses empty temporary data and disables custom nodes, reaps its child on timeout, and does not interfere with an existing server.
+- Cleanup disables/stops the managed user service before deleting app/runtime state, but retains all `~/ai/comfyui` content. Cleanup and setup share a file lock to prevent concurrent removal. No automated custom-node installs or dependency management.
+- `tests/test_comfyui.py` supplies offline policy and subprocess tests; live acceptance can use a temporary installation with no models and no service enablement.
+
 ## Oh My Zsh decisions
 
 The current desired plugin set is centered on tools actually present and supported by current Oh My Zsh.
@@ -229,6 +244,7 @@ Host-owned examples:
 - Flatpak
 - rpm-ostree / bootc / host system management
 - GUI IDE/editors, including JetBrains Toolbox-managed IDEs
+- Optional ComfyUI and its dedicated host-created Python environment
 
 Toolbox-owned examples:
 

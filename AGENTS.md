@@ -20,6 +20,7 @@ Before changing anything, read:
 - `setup-dev-toolbox.sh` and `cleanup-dev-toolbox.sh` are launched from the Fedora Atomic host, not from inside Toolbx.
 - Development CLI tools belong in Toolbx unless there is a strong host-specific reason.
 - GUI IDE/editors belong on the host/user application layer. Current design uses Flatpak for VS Code, a user-local official JetBrains Toolbox tarball for JetBrains IDEs, and a user-local AppImage for Cursor. JetBrains IDEs are managed by Toolbox on the host, not installed inside Toolbx.
+- Optional ComfyUI is host-owned, uses a dedicated uv virtual environment, and is enabled with `WITH_COMFYUI=1` plus a persisted marker. Never download models automatically. Keep its user data under `~/ai/comfyui` intact during cleanup.
 - Keep the setup script idempotent and safe to rerun on an already-configured machine.
 - Prefer official upstream installers/repos or Fedora packages. Do not introduce random COPR repositories unless specifically requested.
 - Keep `$HOME` sharing between the host and Toolbx in mind. Do not use `chsh` to change the user's host login shell merely to configure the toolbox.

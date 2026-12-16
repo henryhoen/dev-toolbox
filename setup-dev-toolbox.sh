@@ -3,6 +3,7 @@ set -Eeuo pipefail
 
 BOX="${BOX:-dev}"
 VSCODE_FLATPAK="${VSCODE_FLATPAK:-com.visualstudio.code}"
+WITH_COMFYUI="${WITH_COMFYUI:-0}"
 
 
 log() { printf '\n\033[1;34m==> %s\033[0m\n' "$*"; }
@@ -21,6 +22,15 @@ VERIFIER_SOURCE="$SCRIPT_DIR/verify-dev-toolbox.sh"
   echo "Verification script is missing or unreadable: $VERIFIER_SOURCE" >&2
   exit 1
 }
+
+[[ "$WITH_COMFYUI" == 0 || "$WITH_COMFYUI" == 1 ]] || {
+  echo "WITH_COMFYUI must be 0 or 1." >&2
+  exit 1
+}
+COMFYUI_SOURCE="$SCRIPT_DIR/comfyui-dev-toolbox.py"
+if [[ "$WITH_COMFYUI" == 1 || -f "$HOME/.config/dev-toolbox/comfyui-enabled" ]]; then
+  [[ -r "$COMFYUI_SOURCE" ]] || { echo "Missing ComfyUI helper: $COMFYUI_SOURCE" >&2; exit 1; }
+fi
 
 command -v toolbox >/dev/null || { echo "toolbox is required on the host." >&2; exit 1; }
 command -v flatpak >/dev/null || { echo "flatpak is required on the host." >&2; exit 1; }
@@ -569,6 +579,13 @@ chmod +x "$HOME/.local/bin/dev-shell"
 log "Toolbox convergence complete"
 printf '\nUse: toolbox enter %s\nThen start: zsh\n\n' "$DEV_TOOLBOX_NAME"
 INNER
+
+# ComfyUI is an explicit host exception: its own host-created venv uses the
+# NVIDIA driver directly. The shared uv binary was installed above in Toolbx.
+if [[ "$WITH_COMFYUI" == 1 || -f "$HOME/.config/dev-toolbox/comfyui-enabled" ]]; then
+  log "Installing/updating optional host ComfyUI (no models)"
+  python3 "$COMFYUI_SOURCE" setup
+fi
 
 log "Installing verification helper"
 mkdir -p "$HOME/.local/bin"

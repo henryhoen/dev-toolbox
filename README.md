@@ -11,6 +11,8 @@ The project installs a broad programming environment, language/version managers,
 | `setup-dev-toolbox.sh` | Idempotent install + update + repair/convergence |
 | `verify-dev-toolbox.sh` | Verifies the host and complete `dev` environment |
 | `cleanup-dev-toolbox.sh` | Destructively removes the managed environment for a true clean reinstall test |
+| `comfyui-dev-toolbox.py` | Optional host ComfyUI installation, launcher backend, and verification probes |
+| `tests/test_comfyui.py` | Offline ComfyUI lifecycle and HTTP probe regression tests |
 | `AGENTS.md` | Persistent instructions for Codex/AI agents working on this repo |
 | `PROJECT_CONTEXT.md` | Design decisions and historical context |
 
@@ -131,6 +133,7 @@ Each run handles:
 - Lua Language Server updates
 - OpenShift `oc` updates
 - Claude Code, Cursor Agent, OpenAI Codex CLI, and GitHub Copilot CLI updates
+- optional host ComfyUI release/dependency updates, once explicitly enabled
 - generated wrappers/configuration repair
 - verification at the end
 
@@ -352,6 +355,54 @@ The environment includes:
 Codex and Copilot are installed into the nvm-managed default Node environment. Small wrappers in `~/.local/bin` make them available even before lazy nvm initialization.
 
 Authentication is intentionally left to the user; the setup/verifier should not store API keys or credentials.
+
+## Optional local image generation: ComfyUI
+
+ComfyUI is an optional **host application**, with its own host-created uv virtual environment for direct NVIDIA driver access. Enable it from the Fedora Atomic host:
+
+```bash
+WITH_COMFYUI=1 ./setup-dev-toolbox.sh
+```
+
+Setup remembers this choice in `~/.config/dev-toolbox/comfyui-enabled`. Subsequent ordinary setup runs update/repair ComfyUI too. The default installation does not include it. `WITH_COMFYUI=0` does not undo a remembered installation; full cleanup removes the marker and application.
+
+This NVIDIA-only integration checks `nvidia-smi` and the host CUDA driver library, requires driver series 580 or newer for CUDA 13, and supports x86_64/aarch64 where the upstream wheels are available. It uses uv-managed Python 3.13, which upstream recommends for compatibility, plus stable CUDA 13.0 PyTorch wheels. It does not layer host packages or install a system CUDA Toolkit. See the [ComfyUI installation reference](https://github.com/Comfy-Org/ComfyUI/blob/master/docs/installation.md) and [NVIDIA CUDA compatibility table](https://docs.nvidia.com/deploy/cuda-compatibility/latest/minor-version-compatibility.html).
+
+| State | Location |
+|---|---|
+| Current application and host virtual environment | `~/.local/opt/comfyui/current` |
+| Validated releases, previous release for recovery | `~/.local/opt/comfyui/release-*`, `~/.local/opt/comfyui/previous` |
+| Release commit, exact Python path, backend, package versions | `current/install.json`, `current/requirements.lock` |
+| Launcher | `~/.local/bin/comfyui` |
+| Installed lifecycle/probe helper | `~/.local/lib/dev-toolbox/comfyui.py` |
+| User systemd unit | `~/.config/systemd/user/comfyui.service` |
+| Models | `~/ai/comfyui/models/` |
+| Images, workflows/settings, custom nodes | `~/ai/comfyui/input/`, `output/`, `user/`, `custom_nodes/` |
+
+**Setup never downloads models.** Download them manually afterwards into the appropriate model subdirectories, following the model's official ComfyUI instructions. Neither verification nor startup needs a model; successful checks establish that the application and GPU work, not that any particular generation workflow works.
+
+Start in a host terminal with `comfyui`, or use the user service:
+
+```bash
+systemctl --user start comfyui.service
+# Open http://127.0.0.1:8188
+journalctl --user -u comfyui.service -f
+systemctl --user stop comfyui.service
+```
+
+The first installation leaves the service stopped and disabled. To start it automatically at login, opt in separately with `systemctl --user enable comfyui.service`. Existing service enablement and running state are preserved on successful updates. The managed launcher binds to loopback and uses ComfyUI's `--offline` mode; no paid API nodes or automatic browser launch are enabled.
+
+Each setup resolves the latest official stable ComfyUI release and refreshes its application dependencies, records their exact installed versions, and tests a new environment before switching `current`. It preserves the exact Python interpreter selected at bootstrap, even across patch releases. A failed candidate leaves the current release and running service alone; a failed service restart restores the previous current release. Two clean releases are retained; modified checkouts are never silently overwritten or pruned. Keep custom nodes outside the application checkout. Custom-node dependencies are user-managed and may need reinstalling into a new release environment.
+
+Verification runs host-side dependency checks, a real CUDA tensor operation, and an isolated HTTP startup probe on a temporary port, with empty temporary data and custom nodes disabled. These checks do not download models, run generation workflows, or stop an existing server. GPU and startup checks have 60/90-second outer timeouts respectively. Run `./verify-dev-toolbox.sh` from the host to include these checks.
+
+Cleanup stops/disables the managed service before removing ComfyUI and shared uv Python state. It removes the application, service, launcher, helper, and enablement marker, while **preserving all of `~/ai/comfyui`**, including manually downloaded models and generated work. A clean reinstall with `WITH_COMFYUI=1` reconnects to that data.
+
+Offline regression tests (no models, package downloads, or GPU required):
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
+```
 
 ## IDEs
 

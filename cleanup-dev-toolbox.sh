@@ -54,6 +54,7 @@ This will remove the development environment for toolbox '$BOX', including:
   - VS Code Flatpak, including its per-user Flatpak app data
   - JetBrains Toolbox and every IDE/application installed through Toolbox
   - JetBrains Toolbox/IDE configuration and cache managed by this clean-test workflow
+  - optional ComfyUI service/application (models, images, workflows are preserved)
   - generated dev-toolbox configuration and verification helpers
 
 Your source repositories and unrelated files in your home directory are not removed.
@@ -64,6 +65,41 @@ if (( ! ASSUME_YES )); then
   read -r answer
   [[ "$answer" == "DELETE" ]] || { echo "Cancelled."; exit 0; }
 fi
+
+# Stop the managed host application before deleting its shared uv interpreter.
+# User content in ~/ai/comfyui is deliberately outside this cleanup scope.
+log "Removing optional ComfyUI service and application"
+COMFYUI_MANAGED=0
+if [[ -f "$HOME/.config/dev-toolbox/comfyui-enabled" || -f "$HOME/.local/opt/comfyui/.managed-by-dev-toolbox" ]] ||
+    { [[ -f "$HOME/.config/systemd/user/comfyui.service" ]] && grep -Fxq '# Managed by dev-toolbox' "$HOME/.config/systemd/user/comfyui.service"; } ||
+    { [[ -f "$HOME/.local/bin/comfyui" ]] && grep -Fxq '# Managed by dev-toolbox' "$HOME/.local/bin/comfyui"; }; then
+  COMFYUI_MANAGED=1
+  mkdir -p "$HOME/.config/dev-toolbox"
+  exec {comfyui_lock_fd}> "$HOME/.config/dev-toolbox/comfyui.lock"
+  flock -n "$comfyui_lock_fd" || { echo "ComfyUI setup is running; retry cleanup afterwards." >&2; exit 1; }
+  if [[ -f "$HOME/.config/systemd/user/comfyui.service" ]]; then
+    if ! grep -Fxq '# Managed by dev-toolbox' "$HOME/.config/systemd/user/comfyui.service"; then
+      echo "Refusing to remove an unmanaged comfyui.service." >&2
+      exit 1
+    fi
+    systemctl --user disable --now comfyui.service
+  fi
+  if [[ -e "$HOME/.local/bin/comfyui" ]] && ! grep -Fxq '# Managed by dev-toolbox' "$HOME/.local/bin/comfyui"; then
+    echo "Refusing to remove an unmanaged ComfyUI launcher." >&2
+    exit 1
+  fi
+  if [[ -f "$HOME/.local/opt/comfyui/.managed-by-dev-toolbox" ]]; then
+    rm -rf -- "$HOME/.local/opt/comfyui"
+  elif [[ -e "$HOME/.local/opt/comfyui" ]]; then
+    echo "Refusing to remove an unmanaged ComfyUI directory." >&2
+    exit 1
+  fi
+  rm -f -- "$HOME/.config/systemd/user/comfyui.service" \
+    "$HOME/.config/systemd/user/default.target.wants/comfyui.service" \
+    "$HOME/.local/bin/comfyui"
+  systemctl --user daemon-reload || warn "Could not reload user systemd after ComfyUI cleanup."
+fi
+rm -f -- "$HOME/.local/lib/dev-toolbox/comfyui.py"
 
 log "Removing toolbox '$BOX'"
 if command -v toolbox >/dev/null 2>&1; then
@@ -160,6 +196,13 @@ check_absent_path() {
   fi
 }
 
+if (( COMFYUI_MANAGED )); then
+  check_absent_path "$HOME/.local/opt/comfyui"
+  check_absent_path "$HOME/.local/bin/comfyui"
+  check_absent_path "$HOME/.config/systemd/user/comfyui.service"
+  check_absent_path "$HOME/.config/systemd/user/default.target.wants/comfyui.service"
+fi
+check_absent_path "$HOME/.local/lib/dev-toolbox/comfyui.py"
 check_absent_path "$HOME/.zshrc"
 check_absent_path "$HOME/.oh-my-zsh"
 check_absent_path "$HOME/.sdkman"

@@ -137,6 +137,18 @@ if [[ ! -f /run/.toolboxenv ]]; then
   check "Cursor desktop entry" test -s "$HOME/.local/share/applications/cursor.desktop"
   check "Cursor icon" test -s "$HOME/.local/share/icons/co.anysphere.cursor.png"
 
+  if [[ -f "$HOME/.config/dev-toolbox/comfyui-enabled" ]]; then
+    section "Optional host ComfyUI"
+    COMFYUI_HELPER="$(dirname "$(readlink -f "$0")")/comfyui-dev-toolbox.py"
+    [[ -r "$COMFYUI_HELPER" ]] || COMFYUI_HELPER="$HOME/.local/lib/dev-toolbox/comfyui.py"
+    check "ComfyUI release and lock" python3 "$COMFYUI_HELPER" manifest
+    check "ComfyUI launcher" test -x "$HOME/.local/bin/comfyui"
+    check "ComfyUI service unit" systemd-analyze --user verify "$HOME/.config/systemd/user/comfyui.service"
+    CHECK_TIMEOUT=60 check "ComfyUI CUDA tensor operation" python3 "$COMFYUI_HELPER" gpu
+    check "ComfyUI dependencies" python3 "$COMFYUI_HELPER" dependencies
+    CHECK_TIMEOUT=90 check "ComfyUI HTTP startup" python3 "$COMFYUI_HELPER" startup
+  fi
+
   section "Toolbox checks"
   SELF="$(readlink -f "$0")"
   toolbox run --container "$BOX" env BOX="$BOX" VSCODE_FLATPAK="$VSCODE_FLATPAK" CHECK_TIMEOUT="$CHECK_TIMEOUT" bash "$SELF"
