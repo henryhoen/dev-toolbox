@@ -296,6 +296,37 @@ elif [[ -x "$HOME/.oh-my-zsh/tools/upgrade.sh" ]]; then
   ZSH="$HOME/.oh-my-zsh" "$HOME/.oh-my-zsh/tools/upgrade.sh" || warn "Oh My Zsh update failed"
 fi
 
+# Use the official standalone installer to install/update uv itself. Keep
+# shell integration in our managed zsh config, not uv-generated profile edits.
+install_python_foundation() {
+  local installer uv_bin
+  uv_bin="$HOME/.local/bin/uv"
+  installer="$(mktemp)"
+  if curl -fsSL https://astral.sh/uv/install.sh -o "$installer" &&
+      UV_INSTALL_DIR="$HOME/.local/bin" UV_NO_MODIFY_PATH=1 sh "$installer"; then
+    log "uv manager installed/updated"
+  else
+    warn "uv installer failed; checking for a usable existing installation"
+  fi
+  rm -f "$installer"
+  if [[ ! -x "$uv_bin" || ! -x "$HOME/.local/bin/uvx" ]]; then
+    echo "uv and uvx are required for the Python environment." >&2
+    return 1
+  fi
+  "$uv_bin" --version
+
+  # An explicit CPython request ignores project/global version pins. --system
+  # excludes active virtual environments; --managed-python excludes Fedora's
+  # Python. Discovery is offline so reruns cannot download/upgrade a runtime.
+  if ! "$uv_bin" python find cpython --managed-python --system --offline --no-config >/dev/null 2>&1; then
+    log "Bootstrapping uv-managed CPython"
+    "$uv_bin" python install cpython --no-bin --no-config
+  fi
+  # Do not create shared-home python/python3 aliases or upgrade installed Python.
+}
+log "Installing/updating Python foundation"
+install_python_foundation
+
 log "Installing/updating SDKMAN manager"
 if [[ ! -s "$HOME/.sdkman/bin/sdkman-init.sh" ]]; then
   curl -fsSL 'https://get.sdkman.io?rcupdate=false' | bash

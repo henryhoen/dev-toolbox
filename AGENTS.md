@@ -36,6 +36,7 @@ Manager-owned SDK/toolchain versions are **user-managed** after the initial boot
 - nvm: Node.js/npm runtime versions
 - rustup: Rust toolchains/components
 - GHCup: GHC, Cabal, HLS, Stack
+- uv: Python interpreters (including patch versions)
 
 `setup-dev-toolbox.sh` may update the **manager programs themselves**, but must not automatically advance those managed SDK/toolchain versions after the initial bootstrap.
 
@@ -49,6 +50,8 @@ Examples:
 - Not allowed: `rustup update` of toolchains
 - Allowed: `ghcup upgrade`
 - Not allowed: silently switch to newer GHC/HLS/Stack versions
+- Allowed: update uv itself
+- Not allowed: `uv python upgrade` or installing newer Python versions on normal reruns
 
 Manually downloaded tools such as JetBrains Toolbox, Lua Language Server, OpenShift `oc`, Cursor desktop, Claude Code, Cursor Agent, Codex CLI, and GitHub Copilot CLI should be updated by `setup-dev-toolbox.sh` when practical.
 

@@ -38,7 +38,7 @@ Responsibilities:
 - Install Fedora development packages in the toolbox.
 - Install Kubernetes/OpenShift tooling.
 - Install Oh My Zsh and configure useful plugins.
-- Install SDKMAN, nvm, rustup, and GHCup.
+- Install SDKMAN, nvm, rustup, GHCup, and uv.
 - Perform initial managed-tool installations.
 - Install LuaLS manually from upstream.
 - Install AI coding CLIs.
@@ -57,7 +57,7 @@ Responsibilities:
 
 - Remove the selected Toolbx container (`dev` by default, configurable with `BOX`).
 - Remove project-managed shared-home state so a subsequent setup is a true first-install test.
-- Remove Oh My Zsh, SDKMAN, nvm, rustup/Cargo, GHCup, LuaLS, generated helpers/configuration, AI-tool wrappers/installations, and Cursor user-local artifacts created by this project.
+- Remove Oh My Zsh, SDKMAN, nvm, rustup/Cargo, GHCup, uv/Python, LuaLS, generated helpers/configuration, AI-tool wrappers/installations, and Cursor user-local artifacts created by this project.
 - Remove the VS Code Flatpak installed by this project.
 - Remove JetBrains Toolbox, its managed IDE/application tree, and JetBrains config/cache for the complete-clean-test workflow.
 - Remove `~/.zshrc` for the complete-clean-test workflow so setup must recreate it.
@@ -82,7 +82,7 @@ The strongest regression test for this repository is:
 ./verify-dev-toolbox.sh 2>&1 | tee verify-full-test.log
 ```
 
-This is preferred before handing major changes off because Toolbx shares `$HOME`; merely creating another toolbox is not a complete first-install test for SDKMAN, nvm, rustup, GHCup, Oh My Zsh, LuaLS, or other user-level state.
+This is preferred before handing major changes off because Toolbx shares `$HOME`; merely creating another toolbox is not a complete first-install test for SDKMAN, nvm, rustup, GHCup, uv/Python, Oh My Zsh, LuaLS, or other user-level state.
 
 ## Tooling currently intended
 
@@ -131,6 +131,19 @@ Managed by nvm after bootstrap:
 
 - Node.js LTS initially
 - npm follows Node
+
+### Python
+
+Managed by uv inside Toolbx:
+
+- Official standalone uv/uvx under `~/.local/bin`; update the manager on every setup run without profile edits.
+- Bootstrap latest stable CPython only if offline discovery finds no managed CPython. Explicit `cpython` plus `--managed-python --system` avoids project pins, active virtual environments, and Fedora's Python influencing bootstrap.
+- Keep all installed Python versions, including patches, user-managed after bootstrap. Do not run `uv python upgrade` or install newer runtimes on normal reruns.
+- Bootstrap with `--no-bin`; do not replace/alias host or system Python. Use project `.venv` environments, `uv pip`, or `uv sync`/`uv run`.
+- Verify uv/uvx, the managed interpreter, and offline environment creation/imports/package inspection in a temporary directory.
+- Cleanup removes the binaries, installer receipt, and standard uv data/cache (honoring XDG), including Python/tool environments. Preserve user uv configuration and project `.venv` directories; those environments may need recreation. Custom uv storage outside the standard directories is left alone.
+
+This change provides general Python development support. ComfyUI, PyTorch, CUDA, models, and host AI services are separate work. Never reuse a project virtual environment between host and Toolbx.
 
 ### Rust
 

@@ -76,7 +76,7 @@ For non-interactive CI/manual testing where you intentionally want destructive c
 ./cleanup-dev-toolbox.sh --yes
 ```
 
-The cleanup script removes the selected Toolbx container and the user-level development environment created/managed by this project, including Oh My Zsh, SDKMAN, nvm, rustup/Cargo, GHCup, LuaLS, generated helpers/configuration, Cursor artifacts, VS Code, JetBrains Toolbox, and IDEs installed through Toolbox. It also removes `~/.zshrc` so setup can prove that it can recreate the shell configuration from scratch.
+The cleanup script removes the selected Toolbx container and the user-level development environment created/managed by this project, including Oh My Zsh, SDKMAN, nvm, rustup/Cargo, GHCup, uv/Python, LuaLS, generated helpers/configuration, Cursor artifacts, VS Code, JetBrains Toolbox, and IDEs installed through Toolbox. It also removes `~/.zshrc` so setup can prove that it can recreate the shell configuration from scratch.
 
 After cleanup, perform the full acceptance cycle and capture logs:
 
@@ -103,7 +103,7 @@ The generated `~/.local/bin/dev-shell` helper is bound to the toolbox name used 
 toolbox rm -f dev-test
 ```
 
-Note that Toolbx shares the host user's home directory, so a throwaway toolbox is fresh for RPM/DNF packages but still sees existing user-level installations such as SDKMAN, nvm, rustup, GHCup, Oh My Zsh, and `~/.local`.
+Note that Toolbx shares the host user's home directory, so a throwaway toolbox is fresh for RPM/DNF packages but still sees existing user-level installations such as SDKMAN, nvm, rustup, GHCup, uv/Python, Oh My Zsh, and `~/.local`.
 
 ## Setup, update, and repair
 
@@ -127,6 +127,7 @@ Each run handles:
 - nvm manager updates
 - rustup manager updates
 - GHCup manager updates
+- uv manager updates and initial CPython bootstrap
 - Lua Language Server updates
 - OpenShift `oc` updates
 - Claude Code, Cursor Agent, OpenAI Codex CLI, and GitHub Copilot CLI updates
@@ -141,6 +142,7 @@ The following manager-controlled SDK/toolchain versions remain under manual user
 - nvm Node.js versions
 - rustup Rust toolchains
 - GHCup GHC/Cabal/HLS/Stack versions
+- uv-managed Python versions (including patch versions)
 
 This keeps project/runtime upgrades deliberate while still keeping the surrounding manager applications and development environment current.
 
@@ -169,6 +171,8 @@ mvn --version
 gradle --version
 quarkus --version
 node --version
+uv --version
+uvx --version
 rustc --version
 rust-analyzer --version
 ghc --version
@@ -245,6 +249,33 @@ SDKMAN candidate versions are not automatically advanced by rerunning the setup/
 Managed by **nvm**. Setup initially installs the current LTS and makes it the default.
 
 The Oh My Zsh nvm plugin is configured for lazy loading.
+
+### Python
+
+Managed by **[uv](https://docs.astral.sh/uv/)** inside Toolbx. Setup installs/updates the official standalone uv and uvx binaries in `~/.local/bin`, without letting the installer change shell profiles. If no uv-managed CPython exists, setup installs the latest stable CPython available to uv. Existing managed Python versions remain unchanged on reruns, even when a project has a different Python pin or a virtual environment is active.
+
+Python discovery during setup excludes Fedora's system Python. Bootstrap uses `--no-bin`, so setup does not create shared-home `python`/`python3` aliases or replace system Python. Use uv to select interpreters and keep dependencies in a `.venv` for each project:
+
+```bash
+toolbox enter dev
+cd ~/projects/my-project
+uv venv
+source .venv/bin/activate
+uv pip install -r requirements.txt
+python --version
+```
+
+For projects with `pyproject.toml` and `uv.lock`, use `uv sync` and `uv run` instead. To deliberately add/select a Python version:
+
+```bash
+uv python install 3.13 --no-bin
+uv python pin 3.13
+uv venv --python 3.13
+```
+
+No global pip, Poetry, Conda, or extra Python CLI packages are installed. `uv pip` handles packages in virtual environments; `uv tool`/`uvx` are available for isolated CLI tools. Verification checks uv/uvx, a managed interpreter, and offline virtual-environment creation with standard-library imports and package inspection.
+
+Cleanup removes uv/uvx, the standalone installer receipt, and standard uv data/cache directories (`~/.local/share/uv` and `~/.cache/uv`, honoring XDG overrides), including managed Python and uv tool environments. It preserves uv configuration and project `.venv` directories; recreate those environments after removing their underlying interpreter. Custom uv storage outside these directories is not removed. Host and Toolbx projects should use separate virtual environments even though `$HOME` is shared.
 
 ### Rust
 
@@ -387,7 +418,7 @@ Do not re-add obsolete/nonexistent separate plugins such as `cargo`, `rustup`, `
 
 1. **Keep Atomic atomic.** Avoid filling the host with layered development RPMs.
 2. **One flexible toolbox.** Use `dev` as a full mutable workstation rather than creating a container per command.
-3. **Use version managers where they add value.** SDKMAN, nvm, rustup, and GHCup own their ecosystems.
+3. **Use version managers where they add value.** SDKMAN, nvm, rustup, GHCup, and uv own their ecosystems.
 4. **Make failures reproducible.** Fix installation scripts rather than applying undocumented manual repairs.
 5. **Test everything important.** Every meaningful installed tool should have a non-interactive verifier check.
 6. **Preserve user configuration.** Managed zsh snippets must not destroy unrelated dotfiles.

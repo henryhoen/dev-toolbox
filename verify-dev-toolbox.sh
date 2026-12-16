@@ -224,6 +224,22 @@ check "nvm" bash -c 'source "$HOME/.nvm/nvm.sh" && nvm --version'
 check_shell_in_tmp "Node" 'node --version'
 check_shell_in_tmp "npm" 'npm --version'
 
+section "Python / uv"
+check_in_tmp "uv" uv --version
+check_in_tmp "uvx" uvx --version
+check_in_tmp "uv-managed CPython" bash -c '
+  set -e
+  python="$(uv python find cpython --managed-python --system --offline --no-config)"
+  "$python" --version
+'
+check_in_tmp "Python virtual environment" bash -c '
+  set -e
+  python="$(uv python find cpython --managed-python --system --offline --no-config)"
+  uv venv --offline --no-config --python "$python" .venv
+  .venv/bin/python -c "import sys, ssl, sqlite3, ctypes; assert sys.prefix != sys.base_prefix; print(sys.version)"
+  uv pip list --offline --no-config --python .venv/bin/python
+'
+
 section "AI coding tools"
 check_shell_in_tmp "OpenAI Codex CLI" 'source "$HOME/.nvm/nvm.sh"; nvm use default >/dev/null; codex --version'
 check_in_tmp "Claude Code" claude --version

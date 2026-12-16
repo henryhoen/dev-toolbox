@@ -47,7 +47,8 @@ cat <<EOF_SUMMARY
 This will remove the development environment for toolbox '$BOX', including:
   - the '$BOX' Toolbx container and everything installed in it
   - ~/.zshrc and ~/.oh-my-zsh
-  - SDKMAN, nvm, rustup/Cargo, and GHCup installations and managed runtimes
+  - SDKMAN, nvm, rustup/Cargo, GHCup, and uv installations and managed runtimes
+  - uv-managed Python/tool environments and cache (project .venv directories remain)
   - LuaLS, OpenShift oc, Codex/Copilot wrappers, Claude Code, Cursor Agent
   - Cursor desktop AppImage/configuration installed by this project
   - VS Code Flatpak, including its per-user Flatpak app data
@@ -79,6 +80,8 @@ rm -rf -- \
   "$HOME/.rustup" \
   "$HOME/.cargo" \
   "$HOME/.ghcup" \
+  "${XDG_DATA_HOME:-$HOME/.local/share}/uv" \
+  "${XDG_CACHE_HOME:-$HOME/.cache}/uv" \
   "$HOME/.config/dev-toolbox"
 
 # A clean setup test intentionally recreates ~/.zshrc from scratch.
@@ -95,6 +98,9 @@ rm -rf -- \
   "$HOME/.local/share/cursor-agent"
 
 rm -f -- \
+  "$HOME/.local/bin/uv" \
+  "$HOME/.local/bin/uvx" \
+  "${XDG_CONFIG_HOME:-$HOME/.config}/uv/uv-receipt.json" \
   "$HOME/.local/bin/dev-shell" \
   "$HOME/.local/bin/verify-dev-toolbox" \
   "$HOME/.local/bin/lua-language-server" \
@@ -161,6 +167,11 @@ check_absent_path "$HOME/.nvm"
 check_absent_path "$HOME/.rustup"
 check_absent_path "$HOME/.cargo"
 check_absent_path "$HOME/.ghcup"
+check_absent_path "$HOME/.local/bin/uv"
+check_absent_path "$HOME/.local/bin/uvx"
+check_absent_path "${XDG_DATA_HOME:-$HOME/.local/share}/uv"
+check_absent_path "${XDG_CACHE_HOME:-$HOME/.cache}/uv"
+check_absent_path "${XDG_CONFIG_HOME:-$HOME/.config}/uv/uv-receipt.json"
 check_absent_path "$HOME/.config/dev-toolbox"
 check_absent_path "$HOME/.local/opt/lua-language-server"
 check_absent_path "$HOME/.local/opt/cursor"
