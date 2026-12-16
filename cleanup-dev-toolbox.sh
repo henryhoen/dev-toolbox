@@ -132,13 +132,11 @@ fi
 
 log "Removing VS Code Flatpak and its app data"
 if command -v flatpak >/dev/null 2>&1; then
-  for app in "$VSCODE_FLATPAK"; do
-    if flatpak info --user "$app" >/dev/null 2>&1; then
-      flatpak uninstall --user --delete-data -y "$app" || true
-    else
-      echo "$app is not installed for this user."
-    fi
-  done
+  if flatpak info --user "$VSCODE_FLATPAK" >/dev/null 2>&1; then
+    flatpak uninstall --user --delete-data -y "$VSCODE_FLATPAK" || true
+  else
+    echo "$VSCODE_FLATPAK is not installed for this user."
+  fi
 else
   warn "flatpak command not found; skipping Flatpak cleanup."
 fi
@@ -183,14 +181,12 @@ else
 fi
 
 if command -v flatpak >/dev/null 2>&1; then
-  for app in "$VSCODE_FLATPAK"; do
-    if flatpak info --user "$app" >/dev/null 2>&1; then
-      printf 'FAIL  Flatpak still installed: %s\n' "$app"
-      failures=$((failures + 1))
-    else
-      printf 'PASS  Flatpak absent: %s\n' "$app"
-    fi
-  done
+  if flatpak info --user "$VSCODE_FLATPAK" >/dev/null 2>&1; then
+    printf 'FAIL  Flatpak still installed: %s\n' "$VSCODE_FLATPAK"
+    failures=$((failures + 1))
+  else
+    printf 'PASS  Flatpak absent: %s\n' "$VSCODE_FLATPAK"
+  fi
 fi
 
 printf '\n'

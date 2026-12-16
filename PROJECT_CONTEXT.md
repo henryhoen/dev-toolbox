@@ -42,7 +42,7 @@ Responsibilities:
 - Perform initial managed-tool installations.
 - Install LuaLS manually from upstream.
 - Install AI coding CLIs.
-- Install/write the verifier.
+- Install the adjacent `verify-dev-toolbox.sh` into `~/.local/bin/verify-dev-toolbox`; there is no embedded verifier copy. Check that the source is readable before making system changes.
 - Run verification at the end.
 
 The script should be safe to rerun and acts as install + update + repair/convergence.
@@ -70,7 +70,7 @@ The cleanup script is part of the normal maintenance contract: when setup starts
 
 May be invoked from the host. It dispatches into `dev` and tests host + toolbox state.
 
-The verifier intentionally collects all failures before returning non-zero. Full output is designed to be pasted into Codex/ChatGPT for diagnosis.
+The verifier intentionally collects all failures before returning non-zero. Host failures do not prevent toolbox checks, and either host failures or a nonzero toolbox result make the overall run fail. Separate summaries retain the host failure list. Setup explicitly forwards `BOX` and `VSCODE_FLATPAK`; the verifier forwards these and `CHECK_TIMEOUT` into Toolbx. Full output is designed to be pasted into Codex/ChatGPT for diagnosis.
 
 ## Full acceptance test
 

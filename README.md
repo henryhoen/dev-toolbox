@@ -60,7 +60,7 @@ After setup:
 toolbox enter dev
 ```
 
-The setup script automatically runs verification at the end.
+The setup script installs the adjacent `verify-dev-toolbox.sh` as `~/.local/bin/verify-dev-toolbox` and runs it at the end. Keep both scripts together; setup checks that the verifier is readable before making changes.
 
 ## Complete clean reinstall test
 
@@ -158,7 +158,7 @@ or, after setup has installed the helper:
 verify-dev-toolbox
 ```
 
-The verifier checks both host-side integration and the complete environment inside `dev`. It deliberately continues after individual failures and prints a complete summary at the end.
+The verifier checks both host-side integration and the complete environment inside `dev`. It deliberately continues after individual failures and prints separate host and toolbox summaries. It exits nonzero if either host or toolbox verification fails, and runs toolbox checks even when host checks fail. Setup forwards the selected `BOX` and `VSCODE_FLATPAK` to verification; `CHECK_TIMEOUT` controls the timeout for individual checks (20 seconds by default).
 
 Important checks include:
 

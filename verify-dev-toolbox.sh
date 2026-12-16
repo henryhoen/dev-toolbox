@@ -6,14 +6,12 @@ VSCODE_FLATPAK="${VSCODE_FLATPAK:-com.visualstudio.code}"
 
 PASS=0
 FAIL=0
-WARN=0
 FAILED_TESTS=()
 CHECK_TIMEOUT="${CHECK_TIMEOUT:-20}"
 
 blue='\033[1;34m'
 green='\033[1;32m'
 red='\033[1;31m'
-yellow='\033[1;33m'
 reset='\033[0m'
 
 section() { printf '\n%b==> %s%b\n' "$blue" "$*" "$reset"; }
@@ -28,7 +26,11 @@ check() {
   else
     ((FAIL++))
     FAILED_TESTS+=("$name")
-    printf '%bFAIL%b  %-34s rc=%d\n' "$red" "$reset" "$name" "$rc"
+    if (( rc == 124 )); then
+      printf '%bFAIL%b  %-34s TIMEOUT after %ss\n' "$red" "$reset" "$name" "$CHECK_TIMEOUT"
+    else
+      printf '%bFAIL%b  %-34s rc=%d\n' "$red" "$reset" "$name" "$rc"
+    fi
     if [[ -n "$output" ]]; then
       printf '%s\n' "$output" | sed 's/^/      /' | head -n 12
     fi
@@ -46,7 +48,11 @@ check_shell() {
   else
     ((FAIL++))
     FAILED_TESTS+=("$name")
-    printf '%bFAIL%b  %-34s rc=%d\n' "$red" "$reset" "$name" "$rc"
+    if (( rc == 124 )); then
+      printf '%bFAIL%b  %-34s TIMEOUT after %ss\n' "$red" "$reset" "$name" "$CHECK_TIMEOUT"
+    else
+      printf '%bFAIL%b  %-34s rc=%d\n' "$red" "$reset" "$name" "$rc"
+    fi
     printf '%s\n' "$output" | sed 's/^/      /' | head -n 16
   fi
   return 0
@@ -133,14 +139,24 @@ if [[ ! -f /run/.toolboxenv ]]; then
 
   section "Toolbox checks"
   SELF="$(readlink -f "$0")"
-  toolbox run --container "$BOX" env VERIFY_DEV_TOOLBOX_INNER=1 BOX="$BOX" bash "$SELF"
+  toolbox run --container "$BOX" env BOX="$BOX" VSCODE_FLATPAK="$VSCODE_FLATPAK" CHECK_TIMEOUT="$CHECK_TIMEOUT" bash "$SELF"
   rc=$?
   if (( rc != 0 )); then
     printf '\n%bToolbox verification reported failures.%b\n' "$red" "$reset"
-    exit "$rc"
   fi
 
-  printf '\n%bHost verification complete.%b\n' "$green" "$reset"
+  printf '\nHost verification summary: %d passed, %d failed\n' "$PASS" "$FAIL"
+  if (( FAIL > 0 )); then
+    printf '%bFailed host checks:%b\n' "$red" "$reset"
+    printf '  - %s\n' "${FAILED_TESTS[@]}"
+  fi
+  if (( rc != 0 )); then
+    exit "$rc"
+  fi
+  if (( FAIL > 0 )); then
+    exit 1
+  fi
+  printf '%bHost and toolbox verification complete.%b\n' "$green" "$reset"
   exit 0
 fi
 
@@ -156,7 +172,7 @@ section "Toolbox identity and shell"
 check "toolbox marker" test -f /run/.toolboxenv
 check "zsh" zsh --version
 check "Oh My Zsh directory" test -f "$HOME/.oh-my-zsh/oh-my-zsh.sh"
-check_shell "Oh My Zsh startup" 'source ~/.zshrc >/dev/null; print -r -- OMZ_STARTUP_OK'
+check "Oh My Zsh startup" env TERM=dumb zsh -f -c 'source "$HOME/.zshrc" >/dev/null 2>&1; print -r -- OMZ_STARTUP_OK'
 
 # Verify every plugin configured by setup-dev-toolbox.sh exists in the installed OMZ tree.
 OMZ_PLUGINS=(
@@ -239,7 +255,7 @@ check "LuaLS command path" bash -c 'command -v lua-language-server'
 check "LuaLS resolved path" bash -c 'p="$(command -v lua-language-server)" && readlink -f "$p"'
 check_in_tmp "Perl" perl -v
 check "cpanm command" bash -c 'command -v cpanm >/dev/null'
-check_in_tmp "cpanminus module" perl -MApp::cpanminus -e 'print "$App::cpanminus::VERSION\\n"'
+check_in_tmp "cpanminus module" perl -MApp::cpanminus -e 'print "$App::cpanminus::VERSION\n"'
 check_in_tmp "Erlang" erl -version
 check_in_tmp "rebar3" rebar3 version
 check_in_tmp "Ruby" ruby --version
@@ -262,7 +278,7 @@ check_in_tmp "Helm" helm version --short
 check_in_tmp "OpenShift oc" oc version --client
 
 section "PATH and managed files"
-check "~/.local/bin in PATH" bash -c 'command -v lua-language-server >/dev/null && command -v oc >/dev/null'
+check "user-local bin in PATH" bash -c 'command -v lua-language-server >/dev/null && command -v oc >/dev/null'
 check "LuaLS version marker" test -s "$HOME/.local/opt/lua-language-server/.version"
 check "managed zsh config" test -s "$HOME/.config/dev-toolbox/zshrc"
 
