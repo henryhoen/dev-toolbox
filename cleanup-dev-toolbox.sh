@@ -108,6 +108,9 @@ rm -f -- \
   "$HOME/.local/bin/jetbrains-toolbox" \
   "$HOME/.local/share/applications/cursor.desktop" \
   "$HOME/.local/share/applications/jetbrains-toolbox.desktop" \
+  "$HOME/.local/share/icons/co.anysphere.cursor.png" \
+  "$HOME/.local/share/icons/jetbrains-toolbox.svg" \
+  "$HOME/.local/share/icons/hicolor/256x256/apps/jetbrains-toolbox.png" \
   "$HOME/.config/autostart/jetbrains-toolbox.desktop"
 
 # Native Claude Code may keep installation/configuration state here.
@@ -122,6 +125,9 @@ rm -rf -- \
 
 if command -v update-desktop-database >/dev/null 2>&1; then
   update-desktop-database "$HOME/.local/share/applications" >/dev/null 2>&1 || true
+fi
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+  gtk-update-icon-cache -f -t "$HOME/.local/share/icons/hicolor" >/dev/null 2>&1 || true
 fi
 
 log "Removing VS Code Flatpak and its app data"

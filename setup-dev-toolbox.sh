@@ -47,7 +47,10 @@ PYTOOLBOX
 
   [[ -n "$version" && -n "$download_url" ]] || { warn "Could not resolve the latest JetBrains Toolbox release"; return 1; }
 
-  mkdir -p "$HOME/.local/opt/jetbrains-toolbox" "$HOME/.local/bin"
+  mkdir -p "$HOME/.local/opt/jetbrains-toolbox" "$HOME/.local/bin" \
+    "$HOME/.local/share/icons" "$HOME/.local/share/applications" \
+    "$HOME/.local/share/JetBrains/Toolbox/apps" \
+    "$HOME/.local/share/JetBrains/Toolbox/scripts"
   curl -fL "$download_url" -o "$tmp/jetbrains-toolbox.tar.gz"
   rm -rf "$HOME/.local/opt/jetbrains-toolbox"
   mkdir -p "$HOME/.local/opt/jetbrains-toolbox"
@@ -58,6 +61,17 @@ PYTOOLBOX
   ln -sfn "$binary" "$HOME/.local/bin/jetbrains-toolbox"
   printf '%s\n' "$version" > "$HOME/.local/opt/jetbrains-toolbox/.version"
 
+  # The current Linux Toolbox tarball ships its launcher icon at bin/toolbox.svg.
+  # Install an explicit copy and reference it by absolute path. This avoids COSMIC
+  # falling back to a generic application icon when icon-theme lookup misses.
+  toolbox_icon="$HOME/.local/opt/jetbrains-toolbox/bin/toolbox.svg"
+  if [[ -s "$toolbox_icon" ]]; then
+    install -m 0644 "$toolbox_icon" "$HOME/.local/share/icons/jetbrains-toolbox.svg"
+  else
+    warn "JetBrains Toolbox icon not found at expected path: $toolbox_icon"
+    return 1
+  fi
+
   mkdir -p "$HOME/.local/share/applications"
   cat > "$HOME/.local/share/applications/jetbrains-toolbox.desktop" <<EOF_TOOLBOX_DESKTOP
 [Desktop Entry]
@@ -65,7 +79,7 @@ Type=Application
 Name=JetBrains Toolbox
 Comment=Install and manage JetBrains IDEs
 Exec=$HOME/.local/bin/jetbrains-toolbox
-Icon=applications-development
+Icon=$HOME/.local/share/icons/jetbrains-toolbox.svg
 Terminal=false
 Categories=Development;IDE;
 StartupNotify=true
@@ -91,18 +105,53 @@ install_cursor_desktop() {
     aarch64) arch="arm64" ;;
     *) warn "Unsupported architecture for Cursor desktop: $(uname -m)"; return 0 ;;
   esac
-  mkdir -p "$HOME/.local/opt/cursor" "$HOME/.local/bin" "$HOME/.local/share/applications"
+  mkdir -p "$HOME/.local/opt/cursor" "$HOME/.local/bin" "$HOME/.local/share/applications" \
+    "$HOME/.local/share/icons"
   url="https://api2.cursor.sh/updates/download/golden/linux-${arch}/cursor/"
   tmp="$(mktemp)"
   if curl -fL "$url" -o "$tmp"; then
     install -m 0755 "$tmp" "$HOME/.local/opt/cursor/cursor.AppImage"
     ln -sfn "$HOME/.local/opt/cursor/cursor.AppImage" "$HOME/.local/bin/cursor"
+
+    # Extract Cursor's real application icon from the AppImage. Cursor's Linux
+    # desktop identity is co.anysphere.cursor; older/newer AppImages may place
+    # the same artwork at different paths, so use a strict priority list.
+    icon_tmp="$(mktemp -d)"
+    cursor_icon=""
+    if (
+      cd "$icon_tmp" &&
+      "$HOME/.local/opt/cursor/cursor.AppImage" --appimage-extract >/dev/null 2>&1
+    ); then
+      for candidate in \
+        "$icon_tmp/squashfs-root/co.anysphere.cursor.png" \
+        "$icon_tmp/squashfs-root/usr/share/icons/hicolor/512x512/apps/co.anysphere.cursor.png" \
+        "$icon_tmp/squashfs-root/usr/share/icons/hicolor/512x512/apps/cursor.png" \
+        "$icon_tmp/squashfs-root/usr/share/icons/hicolor/256x256/apps/co.anysphere.cursor.png" \
+        "$icon_tmp/squashfs-root/usr/share/icons/hicolor/256x256/apps/cursor.png" \
+        "$icon_tmp/squashfs-root/usr/share/icons/hicolor/128x128/apps/co.anysphere.cursor.png" \
+        "$icon_tmp/squashfs-root/usr/share/icons/hicolor/128x128/apps/cursor.png"; do
+        if [[ -s "$candidate" ]]; then
+          cursor_icon="$candidate"
+          break
+        fi
+      done
+    fi
+
+    if [[ -n "$cursor_icon" ]]; then
+      install -m 0644 "$cursor_icon" "$HOME/.local/share/icons/co.anysphere.cursor.png"
+    else
+      rm -rf "$icon_tmp"
+      warn "Cursor AppImage did not contain a usable application icon."
+      return 1
+    fi
+    rm -rf "$icon_tmp"
+
     cat > "$HOME/.local/share/applications/cursor.desktop" <<EOF
 [Desktop Entry]
 Name=Cursor
 Comment=AI code editor
 Exec=$HOME/.local/opt/cursor/cursor.AppImage %F
-Icon=applications-development
+Icon=$HOME/.local/share/icons/co.anysphere.cursor.png
 Type=Application
 Categories=Development;IDE;
 Terminal=false
@@ -204,8 +253,14 @@ else
   warn "A minimal SWI-Prolog package was not found in enabled repositories."
 fi
 
-log "Installing kubectl from the upstream Kubernetes RPM repository"
-K8S_MINOR="${K8S_MINOR:-v1.37}"
+log "Installing/updating kubectl from the current stable Kubernetes RPM repository"
+K8S_STABLE_VERSION="$(curl -fsSL https://dl.k8s.io/release/stable.txt)"
+if [[ ! "$K8S_STABLE_VERSION" =~ ^v([0-9]+)\.([0-9]+)\.[0-9]+$ ]]; then
+  echo "Could not determine the current stable Kubernetes release." >&2
+  exit 1
+fi
+K8S_MINOR="v${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
+echo "Using Kubernetes RPM repository: $K8S_MINOR"
 sudo tee /etc/yum.repos.d/kubernetes.repo >/dev/null <<K8SREPO
 [kubernetes]
 name=Kubernetes
@@ -247,8 +302,8 @@ if [[ -s "$HOME/.sdkman/bin/sdkman-init.sh" ]]; then
 fi
 
 log "Installing/updating nvm manager"
-NVM_TAG="$(curl -fsSLI https://github.com/nvm-sh/nvm/releases/latest | awk -F/ 'tolower($1)=="location:" {gsub("\\r",""); print $NF}' | tail -1)"
-if [[ -z "$NVM_TAG" ]]; then NVM_TAG="v0.40.7"; fi
+NVM_TAG="$(curl -fsSL https://api.github.com/repos/nvm-sh/nvm/releases/latest | jq -r '.tag_name // empty' 2>/dev/null)"
+[[ -n "$NVM_TAG" ]] || { echo "Could not determine latest nvm release from GitHub API." >&2; exit 1; }
 if [[ ! -s "$HOME/.nvm/nvm.sh" ]]; then
   PROFILE=/dev/null bash -c "curl -fsSL https://raw.githubusercontent.com/nvm-sh/nvm/${NVM_TAG}/install.sh | bash"
 else
@@ -612,8 +667,12 @@ if [[ ! -f /run/.toolboxenv ]]; then
   check "JetBrains Toolbox binary" test -x "$HOME/.local/opt/jetbrains-toolbox/bin/jetbrains-toolbox"
   check "JetBrains Toolbox version marker" test -s "$HOME/.local/opt/jetbrains-toolbox/.version"
   check "JetBrains Toolbox desktop entry" test -s "$HOME/.local/share/applications/jetbrains-toolbox.desktop"
+  check "JetBrains Toolbox icon" test -s "$HOME/.local/share/icons/jetbrains-toolbox.svg"
+  check "JetBrains Toolbox apps directory" test -d "$HOME/.local/share/JetBrains/Toolbox/apps"
+  check "JetBrains Toolbox scripts directory" test -d "$HOME/.local/share/JetBrains/Toolbox/scripts"
   check "Cursor AppImage" test -x "$HOME/.local/opt/cursor/cursor.AppImage"
   check "Cursor desktop entry" test -s "$HOME/.local/share/applications/cursor.desktop"
+  check "Cursor icon" test -s "$HOME/.local/share/icons/co.anysphere.cursor.png"
 
   section "Toolbox checks"
   SELF="$(readlink -f "$0")"

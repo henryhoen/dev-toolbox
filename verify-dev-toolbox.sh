@@ -124,8 +124,12 @@ if [[ ! -f /run/.toolboxenv ]]; then
   check "JetBrains Toolbox binary" test -x "$HOME/.local/opt/jetbrains-toolbox/bin/jetbrains-toolbox"
   check "JetBrains Toolbox version marker" test -s "$HOME/.local/opt/jetbrains-toolbox/.version"
   check "JetBrains Toolbox desktop entry" test -s "$HOME/.local/share/applications/jetbrains-toolbox.desktop"
+  check "JetBrains Toolbox icon" test -s "$HOME/.local/share/icons/jetbrains-toolbox.svg"
+  check "JetBrains Toolbox apps directory" test -d "$HOME/.local/share/JetBrains/Toolbox/apps"
+  check "JetBrains Toolbox scripts directory" test -d "$HOME/.local/share/JetBrains/Toolbox/scripts"
   check "Cursor AppImage" test -x "$HOME/.local/opt/cursor/cursor.AppImage"
   check "Cursor desktop entry" test -s "$HOME/.local/share/applications/cursor.desktop"
+  check "Cursor icon" test -s "$HOME/.local/share/icons/co.anysphere.cursor.png"
 
   section "Toolbox checks"
   SELF="$(readlink -f "$0")"
