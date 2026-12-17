@@ -29,6 +29,7 @@ HELPER = HOME / '.local/lib/dev-toolbox/comfyui.py'
 LAUNCHER = HOME / '.local/bin/comfyui'
 UNIT = HOME / '.config/systemd/user/comfyui.service'
 REPO = 'https://github.com/Comfy-Org/ComfyUI.git'
+GGUF_REPO = 'https://github.com/city96/ComfyUI-GGUF.git'
 CUDA_INDEX = 'https://download.pytorch.org/whl/cu130'
 UV = HOME / '.local/bin/uv'
 GPU_TEST = """import torch
@@ -139,9 +140,13 @@ def current_release():
 
 
 def source_clean(release):
-    recorded = json.loads((release / 'install.json').read_text())['commit']
-    return (not run('git', '-C', release, 'status', '--porcelain', capture=True)
-            and run('git', '-C', release, 'rev-parse', 'HEAD', capture=True) == recorded)
+    manifest = json.loads((release / 'install.json').read_text())
+    sources = [(release, manifest['commit'])]
+    if 'gguf' in manifest:
+        sources.append((release / '.managed-custom-nodes/ComfyUI-GGUF', manifest['gguf']['commit']))
+    return all(not run('git', '-C', path, 'status', '--porcelain', capture=True)
+               and run('git', '-C', path, 'rev-parse', 'HEAD', capture=True) == commit
+               for path, commit in sources)
 
 
 def clean_source(release):
@@ -154,20 +159,61 @@ def python_for(release):
 
 
 def server_command(release, data, port):
-    return [str(python_for(release)), str(release / 'main.py'),
+    command = [str(python_for(release)), str(release / 'main.py'),
             '--base-directory', str(data), '--listen', '127.0.0.1', '--port', str(port),
             '--disable-auto-launch', '--offline']
+    config = release / 'managed-nodes.yaml'
+    if config.is_file():
+        command += ['--extra-model-paths-config', str(config)]
+    return command
+
+
+def install_gguf(release, constraints):
+    """Keep the managed extension/dependencies in the staged release, not user data."""
+    nodes = release / '.managed-custom-nodes'
+    nodes.mkdir()
+    checkout = nodes / 'ComfyUI-GGUF'
+    run('git', 'clone', '--depth', '1', '--branch', 'main', GGUF_REPO, checkout)
+    uv('pip', 'install', '--python', python_for(release), '--index-url', 'https://pypi.org/simple',
+       '-r', checkout / 'requirements.txt', '-c', constraints)
+    # JSON is a YAML subset; relative paths survive home-directory aliases.
+    (release / 'managed-nodes.yaml').write_text(json.dumps({
+        'dev_toolbox': {'custom_nodes': '.managed-custom-nodes'}
+    }) + '\n')
+    return {'repo': GGUF_REPO, 'commit': run('git', '-C', checkout, 'rev-parse', 'HEAD', capture=True)}
+
+
+def check_memory_support(release):
+    run(python_for(release), '-c', '''
+import torch
+from comfy.cli_args import parser, enables_dynamic_vram
+assert enables_dynamic_vram(), "Dynamic VRAM is not enabled by default"
+parser.parse_args(["--fp8_e4m3fn-unet", "--fp8_e4m3fn-text-enc"])
+x = torch.ones(8, device="cuda")
+assert torch.equal(x.to(torch.float8_e4m3fn).float(), x)
+import comfy_aimdo.control
+print("Native FP8 storage and Dynamic VRAM support available")
+''', cwd=release, env=runtime_env(release))
 
 
 def probe_server(release):
-    """Use empty temporary data; never execute custom nodes or load/download models."""
+    """Use empty data and only managed nodes; never load/download models."""
+    manifest = release / 'install.json'
+    if manifest.is_file() and 'gguf' in json.loads(manifest.read_text()):
+        if not (release / 'managed-nodes.yaml').is_file() or not (
+                release / '.managed-custom-nodes/ComfyUI-GGUF/__init__.py').is_file():
+            raise RuntimeError('Managed GGUF installation is incomplete; rerun setup.')
     with tempfile.TemporaryDirectory(prefix='dev-toolbox-comfyui-') as name:
         temp = Path(name)
         with socket.socket() as sock:
             sock.bind(('127.0.0.1', 0))
             port = sock.getsockname()[1]
         with (temp / 'server.log').open('w+') as log:
-            process = subprocess.Popen(server_command(release, temp, port) + ['--disable-all-custom-nodes'],
+            command = server_command(release, temp, port) + ['--disable-all-custom-nodes']
+            managed_gguf = (release / 'managed-nodes.yaml').is_file()
+            if managed_gguf:
+                command += ['--whitelist-custom-nodes', 'ComfyUI-GGUF']
+            process = subprocess.Popen(command,
                                        cwd=release, stdout=log, stderr=subprocess.STDOUT,
                                        env=runtime_env(release), start_new_session=True)
             try:
@@ -178,6 +224,12 @@ def probe_server(release):
                         with opener.open(f'http://127.0.0.1:{port}/system_stats', timeout=1) as response:
                             stats = json.load(response)
                         if 'system' in stats and 'devices' in stats and process.poll() is None:
+                            if managed_gguf:
+                                with opener.open(f'http://127.0.0.1:{port}/object_info', timeout=2) as response:
+                                    nodes = json.load(response)
+                                if not {'UnetLoaderGGUF', 'CLIPLoaderGGUF'}.issubset(nodes):
+                                    raise RuntimeError('Managed GGUF loaders did not register:\n' +
+                                                       (temp / 'server.log').read_text()[-12000:])
                             print('ComfyUI HTTP readiness passed (no models).', flush=True)
                             return
                     except (OSError, ValueError, urllib.error.URLError):
@@ -277,7 +329,7 @@ def setup():
         run('git', 'clone', '--depth', '1', '--branch', tag, REPO, candidate)
         # Only these generated files belong alongside the upstream checkout.
         with (candidate / '.git/info/exclude').open('a') as exclude:
-            exclude.write('\n.venv/\n.compiler/\ninstall.json\nrequirements.lock\ntorch-constraints.txt\n')
+            exclude.write('\n.venv/\n.compiler/\n.managed-custom-nodes/\nmanaged-nodes.yaml\ninstall.json\nrequirements.lock\ntorch-constraints.txt\n')
         compiler = install_compiler(candidate)
         uv('venv', '--python', interpreter, '--no-python-downloads', candidate / '.venv')
         python = python_for(candidate)
@@ -288,14 +340,18 @@ def setup():
         uv('pip', 'install', '--python', python, '--index-url', 'https://pypi.org/simple',
            '--extra-index-url', CUDA_INDEX, '--index-strategy', 'unsafe-best-match',
            '-r', candidate / 'requirements.txt', '-c', constraints)
+        # Constrain extension installs against the entire validated application set.
+        constraints.write_text(uv('pip', 'freeze', '--python', python, capture=True) + '\n')
+        gguf = install_gguf(candidate, constraints)
         uv('pip', 'check', '--python', python)
         run_gpu_test(candidate)
+        check_memory_support(candidate)
         probe_server(candidate)
         (candidate / 'requirements.lock').write_text(uv('pip', 'freeze', '--python', python, capture=True) + '\n')
         (candidate / 'install.json').write_text(json.dumps({
             'release': tag, 'commit': run('git', '-C', candidate, 'rev-parse', 'HEAD', capture=True),
             'python': interpreter, 'torch_index': CUDA_INDEX,
-            'uv': uv('--version', capture=True), 'compiler': compiler,
+            'uv': uv('--version', capture=True), 'compiler': compiler, 'gguf': gguf,
         }, indent=2) + '\n')
     except BaseException:
         shutil.rmtree(candidate)
@@ -335,7 +391,7 @@ def setup():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=('setup', 'run', 'gpu', 'dependencies', 'startup', 'manifest'))
+    parser.add_argument('action', choices=('setup', 'run', 'gpu', 'memory', 'dependencies', 'startup', 'manifest'))
     # The public launcher forwards all flags, including --help, to ComfyUI.
     if sys.argv[1:2] == ['run']:
         args, extra = argparse.Namespace(action='run'), sys.argv[2:]
@@ -361,6 +417,8 @@ def main():
         run_gpu_test(release)
     elif args.action == 'dependencies':
         uv('pip', 'check', '--offline', '--python', python_for(release))
+    elif args.action == 'memory':
+        check_memory_support(release)
     elif args.action == 'startup':
         probe_server(release)
     else:

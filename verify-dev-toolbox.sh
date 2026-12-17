@@ -145,6 +145,7 @@ if [[ ! -f /run/.toolboxenv ]]; then
     check "ComfyUI launcher" test -x "$HOME/.local/bin/comfyui"
     check "ComfyUI service unit" systemd-analyze --user verify "$HOME/.config/systemd/user/comfyui.service"
     CHECK_TIMEOUT=120 check "ComfyUI CUDA and Triton JIT" python3 "$COMFYUI_HELPER" gpu
+    check "ComfyUI FP8 and Dynamic VRAM" python3 "$COMFYUI_HELPER" memory
     check "ComfyUI dependencies" python3 "$COMFYUI_HELPER" dependencies
     CHECK_TIMEOUT=90 check "ComfyUI HTTP startup" python3 "$COMFYUI_HELPER" startup
   fi

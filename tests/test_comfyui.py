@@ -105,6 +105,9 @@ class LifecycleTests(unittest.TestCase):
         self.assertIn(('uv', 'python', 'install', '3.13', '--no-bin'), self.calls)
         self.assertTrue((release / 'requirements.lock').is_file())
         self.assertTrue(comfy.UNIT.is_file())
+        self.assertEqual(manifest['gguf']['repo'], comfy.GGUF_REPO)
+        self.assertTrue((release / '.managed-custom-nodes/ComfyUI-GGUF').is_dir())
+        self.assertFalse((comfy.DATA / 'custom_nodes/ComfyUI-GGUF').exists())
         self.assertFalse(any(c[:3] in [('systemctl', '--user', 'start'), ('systemctl', '--user', 'enable')] for c in self.calls))
         self.assertEqual(list((comfy.DATA / 'models').rglob('*.safetensors')), [])
         # Only package installs are used; no model client or model download exists.
@@ -173,6 +176,37 @@ class LifecycleTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'Local ComfyUI changes'):
             comfy.setup()
         self.assertEqual(comfy.current_release(), old)
+
+    def test_modified_gguf_checkout_is_preserved(self):
+        comfy.setup()
+        old = comfy.current_release()
+        original_run = self.fake_run
+
+        def modified_gguf(*args, **kwargs):
+            if 'status' in args and str(args[2]).endswith('ComfyUI-GGUF'):
+                return ' M nodes.py'
+            return original_run(*args, **kwargs)
+
+        with patch.object(comfy, 'run', modified_gguf):
+            with self.assertRaisesRegex(RuntimeError, 'Local ComfyUI changes'):
+                comfy.setup()
+        self.assertEqual(comfy.current_release(), old)
+
+    def test_failed_gguf_install_keeps_current(self):
+        comfy.setup()
+        old = comfy.current_release()
+        original_uv = self.fake_uv
+
+        def fail_gguf(*args, **kwargs):
+            if any('ComfyUI-GGUF/requirements.txt' in str(arg) for arg in args):
+                raise subprocess.CalledProcessError(1, args)
+            return original_uv(*args, **kwargs)
+
+        with patch.object(comfy, 'uv', fail_gguf):
+            with self.assertRaises(subprocess.CalledProcessError):
+                comfy.setup()
+        self.assertEqual(comfy.current_release(), old)
+        self.assertEqual(list(comfy.ROOT.glob('release-*')), [old])
 
     def test_unmanaged_unit_is_preserved(self):
         comfy.UNIT.parent.mkdir(parents=True, exist_ok=True)
@@ -354,6 +388,46 @@ class IntegrationTests(unittest.TestCase):
 
 
 class ProbeTests(unittest.TestCase):
+    def test_missing_managed_gguf_cannot_silently_skip_verification(self):
+        with tempfile.TemporaryDirectory() as name:
+            release = Path(name)
+            (release / 'install.json').write_text(json.dumps({'gguf': {'commit': 'a' * 40}}))
+            with self.assertRaisesRegex(RuntimeError, 'GGUF installation is incomplete'):
+                comfy.probe_server(release)
+
+    def test_managed_gguf_must_register_and_user_nodes_stay_disabled(self):
+        for registered in (True, False):
+            with self.subTest(registered=registered), tempfile.TemporaryDirectory() as name:
+                release = Path(name)
+                (release / '.venv/bin').mkdir(parents=True)
+                (release / '.venv/bin/python').symlink_to(sys.executable)
+                (release / 'managed-nodes.yaml').write_text('{}')
+                (release / 'main.py').write_text('''
+import argparse, json
+from http.server import BaseHTTPRequestHandler, HTTPServer
+p = argparse.ArgumentParser()
+p.add_argument('--port', type=int)
+p.add_argument('--whitelist-custom-nodes', nargs='+')
+a, other = p.parse_known_args()
+assert a.whitelist_custom_nodes == ['ComfyUI-GGUF']
+assert '--disable-all-custom-nodes' in other
+assert '--extra-model-paths-config' in other
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        value = {'system': {}, 'devices': []}
+        if self.path == '/object_info':
+            value = {'UnetLoaderGGUF': {}, 'CLIPLoaderGGUF': {}} if REGISTERED else {}
+        self.wfile.write(json.dumps(value).encode())
+HTTPServer(('127.0.0.1', a.port), Handler).serve_forever()
+'''.replace('REGISTERED', repr(registered)))
+                if registered:
+                    comfy.probe_server(release)
+                else:
+                    with self.assertRaisesRegex(RuntimeError, 'GGUF loaders did not register'):
+                        comfy.probe_server(release)
+
     def test_http_probe_uses_empty_data_and_reaps_process(self):
         with tempfile.TemporaryDirectory() as name:
             release = Path(name)
