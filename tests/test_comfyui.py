@@ -106,6 +106,7 @@ class LifecycleTests(unittest.TestCase):
         self.assertTrue((release / 'requirements.lock').is_file())
         self.assertTrue(comfy.UNIT.is_file())
         self.assertEqual(manifest['gguf']['repo'], comfy.GGUF_REPO)
+        self.assertEqual(manifest['gguf']['repo'], 'https://github.com/molbal/ComfyUI-GGUF.git')
         self.assertTrue((release / '.managed-custom-nodes/ComfyUI-GGUF').is_dir())
         self.assertFalse((comfy.DATA / 'custom_nodes/ComfyUI-GGUF').exists())
         self.assertFalse(any(c[:3] in [('systemctl', '--user', 'start'), ('systemctl', '--user', 'enable')] for c in self.calls))
@@ -128,6 +129,23 @@ class LifecycleTests(unittest.TestCase):
         self.assertIn(('systemctl', '--user', 'stop', 'comfyui.service'), self.calls)
         self.assertIn(('systemctl', '--user', 'start', 'comfyui.service'), self.calls)
         self.assertEqual((comfy.DATA / 'output/image.png').read_text(), 'precious')
+
+    def test_city96_release_migrates_to_molbal(self):
+        comfy.setup()
+        old = comfy.current_release()
+        manifest_path = old / 'install.json'
+        manifest = json.loads(manifest_path.read_text())
+        manifest['gguf']['repo'] = 'https://github.com/city96/ComfyUI-GGUF.git'
+        manifest_path.write_text(json.dumps(manifest))
+        self.calls.clear()
+        comfy.setup()
+        current = comfy.current_release()
+        self.assertNotEqual(current, old)
+        self.assertEqual(json.loads((current / 'install.json').read_text())['gguf']['repo'],
+                         'https://github.com/molbal/ComfyUI-GGUF.git')
+        self.assertTrue(any(c[:2] == ('git', 'clone') and comfy.GGUF_REPO in c for c in self.calls))
+        self.assertFalse(any('https://github.com/city96/ComfyUI-GGUF.git' in c for c in self.calls))
+        self.assertEqual((comfy.ROOT / 'previous').resolve(), old)
 
     def test_failed_install_keeps_current_and_running_service(self):
         comfy.setup()
@@ -396,7 +414,7 @@ class ProbeTests(unittest.TestCase):
                 comfy.probe_server(release)
 
     def test_managed_gguf_must_register_and_user_nodes_stay_disabled(self):
-        for registered in (True, False):
+        for registered in ('dynamic', 'legacy', 'missing'):
             with self.subTest(registered=registered), tempfile.TemporaryDirectory() as name:
                 release = Path(name)
                 (release / '.venv/bin').mkdir(parents=True)
@@ -418,14 +436,16 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         value = {'system': {}, 'devices': []}
         if self.path == '/object_info':
-            value = {'UnetLoaderGGUF': {}, 'CLIPLoaderGGUF': {}} if REGISTERED else {}
+            value = NODE_FIXTURE
         self.wfile.write(json.dumps(value).encode())
 HTTPServer(('127.0.0.1', a.port), Handler).serve_forever()
-'''.replace('REGISTERED', repr(registered)))
-                if registered:
+'''.replace('NODE_FIXTURE', repr(
+                    dict.fromkeys(comfy.GGUF_DYNAMIC_NODES, {}) if registered == 'dynamic' else
+                    {'UnetLoaderGGUF': {}, 'CLIPLoaderGGUF': {}} if registered == 'legacy' else {})))
+                if registered == 'dynamic':
                     comfy.probe_server(release)
                 else:
-                    with self.assertRaisesRegex(RuntimeError, 'GGUF loaders did not register'):
+                    with self.assertRaisesRegex(RuntimeError, 'GGUF Dynamic VRAM loaders did not register'):
                         comfy.probe_server(release)
 
     def test_http_probe_uses_empty_data_and_reaps_process(self):

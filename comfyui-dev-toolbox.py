@@ -29,7 +29,12 @@ HELPER = HOME / '.local/lib/dev-toolbox/comfyui.py'
 LAUNCHER = HOME / '.local/bin/comfyui'
 UNIT = HOME / '.config/systemd/user/comfyui.service'
 REPO = 'https://github.com/Comfy-Org/ComfyUI.git'
-GGUF_REPO = 'https://github.com/city96/ComfyUI-GGUF.git'
+GGUF_REPO = 'https://github.com/molbal/ComfyUI-GGUF.git'
+GGUF_DYNAMIC_NODES = {
+    'UnetLoaderGGUFDynamicVRAM', 'CLIPLoaderGGUFDynamicVRAM',
+    'DualCLIPLoaderGGUFDynamicVRAM', 'TripleCLIPLoaderGGUFDynamicVRAM',
+    'QuadrupleCLIPLoaderGGUFDynamicVRAM',
+}
 CUDA_INDEX = 'https://download.pytorch.org/whl/cu130'
 UV = HOME / '.local/bin/uv'
 GPU_TEST = """import torch
@@ -227,8 +232,8 @@ def probe_server(release):
                             if managed_gguf:
                                 with opener.open(f'http://127.0.0.1:{port}/object_info', timeout=2) as response:
                                     nodes = json.load(response)
-                                if not {'UnetLoaderGGUF', 'CLIPLoaderGGUF'}.issubset(nodes):
-                                    raise RuntimeError('Managed GGUF loaders did not register:\n' +
+                                if not GGUF_DYNAMIC_NODES.issubset(nodes):
+                                    raise RuntimeError('Managed GGUF Dynamic VRAM loaders did not register:\n' +
                                                        (temp / 'server.log').read_text()[-12000:])
                             print('ComfyUI HTTP readiness passed (no models).', flush=True)
                             return
