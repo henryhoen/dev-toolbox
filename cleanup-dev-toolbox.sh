@@ -58,6 +58,8 @@ This will remove the development environment for toolbox '$BOX', including:
   - generated dev-toolbox configuration and verification helpers
 
 Your source repositories and unrelated files in your home directory are not removed.
+Optional gpu-unlock boot integration/signing keys are preserved. Remove that
+separately with: dev-gpu-unlock remove (then reboot).
 EOF_SUMMARY
 
 if (( ! ASSUME_YES )); then

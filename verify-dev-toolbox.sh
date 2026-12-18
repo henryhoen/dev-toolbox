@@ -150,6 +150,20 @@ if [[ ! -f /run/.toolboxenv ]]; then
     CHECK_TIMEOUT=90 check "ComfyUI HTTP startup" python3 "$COMFYUI_HELPER" startup
   fi
 
+  GPU_UNLOCK_STATE="$HOME/.local/share/dev-toolbox/gpu-unlock"
+  if [[ -f "$GPU_UNLOCK_STATE/enabled" || -f "$GPU_UNLOCK_STATE/install.json" ||
+        -f "$GPU_UNLOCK_STATE/.managed-by-dev-toolbox" ]]; then
+    section "Optional host gpu-unlock"
+    check "gpu-unlock launcher" "$HOME/.local/bin/dev-gpu-unlock" --help
+  fi
+  if [[ -f "$GPU_UNLOCK_STATE/enabled" ]]; then
+    GPU_UNLOCK_HELPER="$(dirname "$(readlink -f "$0")")/gpu-unlock-dev-toolbox.py"
+    [[ -r "$GPU_UNLOCK_HELPER" ]] || GPU_UNLOCK_HELPER="$HOME/.local/lib/dev-toolbox/gpu-unlock.py"
+    check "gpu-unlock current boot" python3 "$GPU_UNLOCK_HELPER" status
+  elif [[ -f "$GPU_UNLOCK_STATE/install.json" ]]; then
+    printf '\ngpu-unlock is prepared or removal is pending; use dev-gpu-unlock status.\n'
+  fi
+
   section "Toolbox checks"
   SELF="$(readlink -f "$0")"
   toolbox run --container "$BOX" env BOX="$BOX" VSCODE_FLATPAK="$VSCODE_FLATPAK" CHECK_TIMEOUT="$CHECK_TIMEOUT" bash "$SELF"

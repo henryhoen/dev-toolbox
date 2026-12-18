@@ -12,7 +12,9 @@ The project installs a broad programming environment, language/version managers,
 | `verify-dev-toolbox.sh` | Verifies the host and complete `dev` environment |
 | `cleanup-dev-toolbox.sh` | Destructively removes the managed environment for a true clean reinstall test |
 | `comfyui-dev-toolbox.py` | Optional host ComfyUI installation, launcher backend, and verification probes |
+| `gpu-unlock-dev-toolbox.py` | Optional signed host GPU module preparation, enrollment, activation, removal, and current-boot status |
 | `tests/test_comfyui.py` | Offline ComfyUI lifecycle and HTTP probe regression tests |
+| `tests/test_gpu_unlock.py` | Offline Secure Boot, GPU status, and boot lifecycle regression tests |
 | `AGENTS.md` | Persistent instructions for Codex/AI agents working on this repo |
 | `PROJECT_CONTEXT.md` | Design decisions and historical context |
 
@@ -78,7 +80,7 @@ For non-interactive CI/manual testing where you intentionally want destructive c
 ./cleanup-dev-toolbox.sh --yes
 ```
 
-The cleanup script removes the selected Toolbx container and the user-level development environment created/managed by this project, including Oh My Zsh, SDKMAN, nvm, rustup/Cargo, GHCup, uv/Python, LuaLS, generated helpers/configuration, Cursor artifacts, VS Code, JetBrains Toolbox, and IDEs installed through Toolbox. It also removes `~/.zshrc` so setup can prove that it can recreate the shell configuration from scratch.
+The cleanup script removes the selected Toolbx container and the user-level development environment created/managed by this project, including Oh My Zsh, SDKMAN, nvm, rustup/Cargo, GHCup, uv/Python, LuaLS, generated development helpers/configuration, Cursor artifacts, VS Code, JetBrains Toolbox, and IDEs installed through Toolbox. It also removes `~/.zshrc` so setup can prove that it can recreate the shell configuration from scratch. Optional gpu-unlock boot integration, its standalone helper, and signing identity are preserved; remove it separately as described below.
 
 After cleanup, perform the full acceptance cycle and capture logs:
 
@@ -416,6 +418,71 @@ Offline regression tests (no models, package downloads, or GPU required):
 ```bash
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
 ```
+
+## Optional host gpu-unlock with Secure Boot
+
+[gpu-unlock](https://github.com/Zagitta/gpu-unlock) changes NVIDIA GPU tensor-throughput selectors before the normal NVIDIA driver binds the card. This is an experimental host boot feature, separate from ComfyUI and Toolbx. RTX 20/40 support is experimental upstream; inclusion in its PCI table does not guarantee a successful boot or a speedup. This integration currently supports x86_64 Fedora Atomic only.
+
+Secure Boot, shim validation, and kernel lockdown **must remain enabled**. The helper never disables verification, replaces existing trusted keys, patches NVIDIA, or flashes a VBIOS. It generates a personal RSA signing key with a module-only certificate, which you explicitly enroll through MOK Manager. Enrolling the certificate extends the set of trusted module signers; signing does not prove that gpu-unlock is safe.
+
+Prepare from the host, after booting any pending OS update:
+
+```bash
+python3 ./gpu-unlock-dev-toolbox.py prepare
+# With multiple NVIDIA display GPUs, select exactly one full PCI address:
+# python3 ./gpu-unlock-dev-toolbox.py prepare --target 0000:01:00.0
+```
+
+Alternatively, `WITH_GPU_UNLOCK=1 ./setup-dev-toolbox.sh` prepares it as part of setup. This flag only prepares the package; ordinary setup runs do not upgrade this boot component or repeat enrollment. The standalone command avoids rerunning the whole development setup.
+
+Preparation pins upstream commit `7eb51bccae0a0b7e599e084d971170e9a1e82d0c` and checks the GPU against its support table. Reuse requires the same kernel, revision, PCI address and device ID. Build dependencies, including the exact running kernel's `kernel-devel`, must be available from that Fedora release's repositories. No build RPMs are layered onto the host.
+
+The helper uses separate rootless Fedora Podman containers for building, signing and packaging. It checks the NVIDIA firmware inputs against pinned SHA-256 hashes. Only the offline signer sees the private key. It runs Fedora's `sign-file` directly on a copy of the module with no build scripts mounted. Packaging checks that the signed module bytes survive intact. Preparation installs `~/.local/bin/dev-gpu-unlock` and leaves boot settings and enrolled keys unchanged.
+
+Then perform the two explicit host steps:
+
+```bash
+dev-gpu-unlock enroll
+# Reboot and confirm "Enroll MOK" using the one-time password you chose.
+dev-gpu-unlock install
+# Reboot again into the new deployment.
+dev-gpu-unlock status
+```
+
+`enroll` preserves existing trusted certificates and only requests import when `mokutil` explicitly reports the personal certificate as unenrolled. A pending request needs confirmation at reboot. A blocked certificate or an unreadable result stops enrollment and installation. Keep the key under `~/.local/share/dev-toolbox/gpu-unlock/keys/` private and backed up. Directory and key modes are 0700 and 0600.
+
+`install` requires positive confirmation of MOK enrollment. An unrelated pending deployment, tracked `rpm-ostree initramfs-etc` files or existing `gpu_unlock.*` / `gpu-unlock.*` arguments block installation. The helper leaves those settings alone.
+
+Installation layers one local signed module/firmware RPM with an exact kernel dependency and enables local initramfs regeneration. It locks deployment finalization and checks the signed module bytes, firmware and gpu-unlock-before-NVIDIA load order twice, before adding the PCI target and again in the final deployment. Only a verified deployment is released for the next reboot. The helper never reboots or loads the module in the current session.
+
+If inspection fails, **leave finalization locked**. Correct the reported problem and retry `dev-gpu-unlock install`, or use `dev-gpu-unlock remove`. The helper attempts to remove its target after a failed final check. A retry rebuilds the rejected image while retaining existing dracut arguments. It requires the recorded booted and staged deployment identities and checks the package request and kernel arguments again. If another transaction intervened, inspect `rpm-ostree status` and `rpm-ostree kargs` before proceeding. After discarding an installation or rolling back, if the package, module and target are absent, run `dev-gpu-unlock reset` and prepare again.
+
+### Seeing whether it worked
+
+`dev-gpu-unlock status` reports all checks and exits nonzero unless it confirms:
+
+- Secure Boot and kernel lockdown remain active, and the signing certificate is enrolled;
+- the running kernel matches, the signed module is loaded, and its installed bytes match the prepared module;
+- the chosen GPU is enabled on this boot's command line and works through the NVIDIA driver;
+- the **current boot's kernel journal** contains that exact GPU's unlock success, with no later recognized unlock/resume failure.
+
+Success ends with `UNLOCK CONFIRMED by current-boot kernel evidence.` An installed package, `nvidia-smi` alone, another GPU's success, or a previous boot's log is insufficient. Missing journal access produces an unconfirmed result. Inspect `sudo journalctl -k -b` if necessary. With managed GPU state present, `./verify-dev-toolbox.sh` runs the installed launcher with `--help`. It reports preparation as pending and adds the current-boot check once installation starts. A GPU failure still allows the remaining checks to run.
+
+This establishes boot/resume kernel evidence, not a live hardware selector read or measured throughput. A full GPU power loss can reset the selectors. Measure application speed separately using the same workflow, model, precision and power limits; no models or benchmarks are downloaded automatically.
+
+### Removal, recovery, and kernel updates
+
+```bash
+dev-gpu-unlock remove
+# Reboot into the deployment without the GPU target/module package.
+dev-gpu-unlock reset
+```
+
+Removal deletes only this integration's target argument and package request. Reset deletes prepared artifacts and the manifest once the module, package and GPU arguments are absent. Both preserve signing keys and certificate enrollment. Local initramfs regeneration is preserved because other host features may need it. If gpu-unlock enabled it and nothing else needs it, the removal output gives the command to restore the prior setting. General `cleanup-dev-toolbox.sh` preserves this entire boot integration and its helpers.
+
+The exact kernel dependency intentionally blocks an OS kernel update until this RPM is removed. Before updating kernels, run `remove`, reboot without gpu-unlock, run `reset`, update/reboot the OS, then `prepare` and `install` for the new kernel. The retained enrolled key does not need enrolling again. Upstream code is pinned rather than automatically advanced by ordinary setup.
+
+For a failed activated boot, remove `gpu_unlock.targets=...` in the bootloader editor for one boot, or select the previous Atomic deployment. If the GPU remains unusable, fully power off before recovery. Fedora Atomic Secure Boot installation has a [community success report](https://github.com/Zagitta/gpu-unlock/issues/80) and an [open documentation proposal](https://github.com/Zagitta/gpu-unlock/pull/79); this repository's integration still needs hardware acceptance testing on your exact GPU/kernel/driver.
 
 ## IDEs
 

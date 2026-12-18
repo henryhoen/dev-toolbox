@@ -4,6 +4,7 @@ set -Eeuo pipefail
 BOX="${BOX:-dev}"
 VSCODE_FLATPAK="${VSCODE_FLATPAK:-com.visualstudio.code}"
 WITH_COMFYUI="${WITH_COMFYUI:-0}"
+WITH_GPU_UNLOCK="${WITH_GPU_UNLOCK:-0}"
 
 
 log() { printf '\n\033[1;34m==> %s\033[0m\n' "$*"; }
@@ -30,6 +31,15 @@ VERIFIER_SOURCE="$SCRIPT_DIR/verify-dev-toolbox.sh"
 COMFYUI_SOURCE="$SCRIPT_DIR/comfyui-dev-toolbox.py"
 if [[ "$WITH_COMFYUI" == 1 || -f "$HOME/.config/dev-toolbox/comfyui-enabled" ]]; then
   [[ -r "$COMFYUI_SOURCE" ]] || { echo "Missing ComfyUI helper: $COMFYUI_SOURCE" >&2; exit 1; }
+fi
+
+[[ "$WITH_GPU_UNLOCK" == 0 || "$WITH_GPU_UNLOCK" == 1 ]] || {
+  echo "WITH_GPU_UNLOCK must be 0 or 1." >&2
+  exit 1
+}
+GPU_UNLOCK_SOURCE="$SCRIPT_DIR/gpu-unlock-dev-toolbox.py"
+if [[ "$WITH_GPU_UNLOCK" == 1 ]]; then
+  [[ -r "$GPU_UNLOCK_SOURCE" ]] || { echo "Missing gpu-unlock helper: $GPU_UNLOCK_SOURCE" >&2; exit 1; }
 fi
 
 command -v toolbox >/dev/null || { echo "toolbox is required on the host." >&2; exit 1; }
@@ -579,6 +589,13 @@ chmod +x "$HOME/.local/bin/dev-shell"
 log "Toolbox convergence complete"
 printf '\nUse: toolbox enter %s\nThen start: zsh\n\n' "$DEV_TOOLBOX_NAME"
 INNER
+
+# Boot changes and MOK enrollment stay explicit; opt-in setup only prepares a
+# pinned, signed package using a disposable build container.
+if [[ "$WITH_GPU_UNLOCK" == 1 ]]; then
+  log "Preparing optional host gpu-unlock (Secure Boot required)"
+  python3 "$GPU_UNLOCK_SOURCE" prepare
+fi
 
 # ComfyUI is an explicit host exception: its own host-created venv uses the
 # NVIDIA driver directly. The shared uv binary was installed above in Toolbx.
